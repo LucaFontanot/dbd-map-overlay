@@ -10,6 +10,7 @@
  */
 
 const path = require('path');
+const { loadFrame } = require('../../scripts/lib/load-frame');
 const { OcrService } = require('../../src/core/ocr/ocr-service');
 const { ModelStore, defaultModelsDir } = require('../../src/core/ocr/model-store');
 const { assetsForRecognitionKey, recognitionModelsFor } = require('../../src/core/ocr/model-catalog');
@@ -41,9 +42,12 @@ function createOcrService() {
 
 const FIXTURES = path.join(__dirname, '..', 'fixtures', 'map-detector');
 
-/** @param {string} name fixture file name */
+/**
+ * @param {string} name fixture file name
+ * @returns {Promise<object>} raw frame
+ */
 function loadFixture(name) {
-    return require('fs').readFileSync(path.join(FIXTURES, name));
+    return loadFrame(path.join(FIXTURES, name));
 }
 
 module.exports = { MODELS_DIR, FIXTURE_LANGUAGE, missingModelsReason, createOcrService, loadFixture };

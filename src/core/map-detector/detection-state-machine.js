@@ -1,5 +1,14 @@
 'use strict';
 
+/**
+ * Finds a match starting and reads its map title.
+ *
+ * Two independent ways in, so one missed cue does not lose the match:
+ *   - the title itself: every tick looks for the rule the game draws under the
+ *     map name (title-line.js, a few milliseconds) and reads the text around it;
+ *   - the loading bar: starts a hunt that also reads the wide title area, for
+ *     scenes where the rule does not stand out (snow, fog).
+ */
 const STATE = { IDLE: 'IDLE', HUNTING: 'HUNTING', MATCH_ACTIVE: 'MATCH_ACTIVE' };
 
 class DetectionStateMachine {
@@ -40,6 +49,14 @@ class DetectionStateMachine {
         // positive: a repair/heal bar in a dark scene, the Quests tab). The next
         // hunt reads at huntBackoffPollMs until one confirms a map again.
         this._lastHuntFailed = false;
+
+        // The title now on screen was already handled (confirmed, or skipped for a
+        // custom match): ignored until it goes away.
+        this._titleHandled = false;
+        // A rule that led to no map (a plank, a fence) is not read again before this.
+        this._titleRetryAt = 0;
+        // Last tick error, so one that repeats every tick is logged once.
+        this._lastError = null;
     }
 
     get state() { return this._state; }
@@ -73,6 +90,9 @@ class DetectionStateMachine {
         this._generation++;
         this._state = STATE.IDLE;
         this._barSightings = 0;
+        this._titleHandled = false;
+        this._titleRetryAt = 0;
+        this._lastError = null;
     }
 
     /** @returns {boolean} whether the loop that captured `generation` is still the live one */
@@ -90,13 +110,71 @@ class DetectionStateMachine {
                 } else if (this._state === STATE.MATCH_ACTIVE) {
                     await this._runMatchActive(generation);
                 }
+                this._lastError = null;
             } catch (err) {
                 if (!this._live(generation)) break; // stopped mid-tick (e.g. OCR disposed): not a failure
                 // One bad tick shouldn't kill detection for the rest of the session.
-                console.error('DetectionStateMachine: tick failed, continuing:', err);
+                // A permanent failure repeats every tick: 40000 lines of it once
+                // pushed everything useful out of a user's debug log.
+                if (this._lastError !== err.message) {
+                    this._lastError = err.message;
+                    console.error('DetectionStateMachine: tick failed, continuing (repeats are not logged):', err);
+                    if (this.deps.onError) this.deps.onError(err);
+                }
                 await sleep(this.deps.idlePollMs);
             }
         }
+    }
+
+    /** Puts a map up and starts watching the match it belongs to. */
+    _confirm(key, how) {
+        console.log(`DetectionStateMachine: ${this._state} confirmed "${key}" (${how}) -> MATCH_ACTIVE`);
+        this.deps.onMapDetected(key);
+        this._detectorOwnsOverlay = true;
+        this._matchSeenBright = false;
+        this._endgameSeen = false;
+        this._lastHuntFailed = false;
+        this._skipMatchActive = false;
+        this._titleHandled = true;
+        this._barSightings = 0;
+        this._state = STATE.MATCH_ACTIVE;
+    }
+
+    /**
+     * Reads the map title when its rule is on screen. Map and realm read together
+     * confirm at once, a bare map name needs a second matching read.
+     * @returns {Promise<boolean>} whether a map was confirmed (the state is then MATCH_ACTIVE)
+     */
+    async _checkTitle(generation, frame) {
+        if (!this.deps.findTitle) return false;
+        let title = this.deps.findTitle(frame);
+        if (!title) {
+            this._titleHandled = false;
+            return false;
+        }
+        if (this._titleHandled || Date.now() < this._titleRetryAt) return false;
+        if (this._lastLobbyWasCustom && !this.deps.detectInCustoms()) {
+            this._titleHandled = true;
+            return false;
+        }
+
+        let pendingMap = null;
+        for (let reads = 1; title && reads <= (this.deps.titleReads ?? 4); reads++) {
+            const result = await this.deps.recognizeMapText(frame, title);
+            if (!this._live(generation)) return false;
+            if (result && (result.realm || result.map === pendingMap)) {
+                this._confirm(mapKey(result), `title read ${reads}x`);
+                return true;
+            }
+            if (result) pendingMap = result.map;
+            await sleep(this.deps.huntPollMs);
+            if (!this._live(generation)) return false;
+            frame = await this.deps.captureFrame();
+            if (!frame || !this._live(generation)) return false;
+            title = this.deps.findTitle(frame);
+        }
+        this._titleRetryAt = Date.now() + (this.deps.titleRetryMs ?? 4000);
+        return false;
     }
 
     async _tickIdle(generation) {
@@ -113,6 +191,8 @@ class DetectionStateMachine {
                 return;
             }
             this._barSightings = 0;
+            if (await this._checkTitle(generation, frame)) return;
+            if (!this._live(generation)) return;
             // Remember whether the lobby looks custom, for detectInCustoms. The
             // flag is only read when detection in customs is off, so skip the
             // roster OCR pass (every idle tick) when it is on.
@@ -132,6 +212,7 @@ class DetectionStateMachine {
             console.log('DetectionStateMachine: HUNTING -> MATCH_ACTIVE (custom lobby, detectInCustoms is off -- skipping map-text OCR)');
             this._state = STATE.MATCH_ACTIVE;
             this._skipMatchActive = true;
+            this._skipIntroUntil = Date.now() + (this.deps.skipIntroMs ?? 60000);
             return;
         }
         this._skipMatchActive = false;
@@ -150,7 +231,8 @@ class DetectionStateMachine {
         const ocrPollMs = this._lastHuntFailed ? (this.deps.huntBackoffPollMs ?? this.deps.huntPollMs) : this.deps.huntPollMs;
         let lastBarAt = startedAt;
         let ocrReads = 0;
-        let pendingKey = null;
+        let pendingMap = null;
+        let lastWideReadAt = 0;
         let lastHeartbeatAt = startedAt;
         console.log(`DetectionStateMachine: HUNTING started (timeout ${this.deps.huntTimeoutMs}ms, OCR window ${ocrWindowMs}ms after the loading bar, OCR every ${ocrPollMs}ms${this._lastHuntFailed ? ' -- slowed down, the last hunt found no map' : ''})`);
 
@@ -162,26 +244,27 @@ class DetectionStateMachine {
                 if (!this._live(generation)) return;
                 if (loading) {
                     lastBarAt = Date.now();
-                    pendingKey = null;
+                    pendingMap = null;
                     pollMs = barPollMs;
                 } else {
-                    ocrReads++;
-                    const result = await this.deps.recognizeMapText(frame);
+                    const title = this.deps.findTitle ? this.deps.findTitle(frame) : null;
+                    // Without the rule the whole title area is read, which costs more: less often.
+                    const wideDue = Date.now() - lastWideReadAt >= (this.deps.huntWideReadMs ?? 0);
+                    let result = null;
+                    if (title || wideDue) {
+                        ocrReads++;
+                        if (!title) lastWideReadAt = Date.now();
+                        result = await this.deps.recognizeMapText(frame, title);
+                    }
                     if (!this._live(generation)) return;
                     if (result) {
-                        const key = result.realm ? `${result.realm}/${result.map}` : result.map;
-                        if (key === pendingKey) {
-                            console.log(`DetectionStateMachine: HUNTING confirmed "${key}" after ${Date.now() - startedAt}ms (2 consecutive matching reads) -> MATCH_ACTIVE`);
-                            this.deps.onMapDetected(key);
-                            this._detectorOwnsOverlay = true;
-                            this._matchSeenBright = false;
-                            this._endgameSeen = false;
-                            this._lastHuntFailed = false;
-                            this._state = STATE.MATCH_ACTIVE;
+                        const key = mapKey(result);
+                        if (result.map === pendingMap || (title && result.realm)) {
+                            this._confirm(key, `after ${Date.now() - startedAt}ms, ${ocrReads} OCR read(s)`);
                             return;
                         }
                         console.log(`DetectionStateMachine: HUNTING candidate "${key}" (needs one more matching read to confirm)`);
-                        pendingKey = key;
+                        pendingMap = result.map;
                     }
                 }
             }
@@ -216,20 +299,29 @@ class DetectionStateMachine {
 
     async _runMatchActive(generation) {
         if (this._skipMatchActive) {
-            // Just wait for the next loading screen, no endgame OCR for opted-out matches.
-            await this._tickIdle(generation);
-            if (this._state === STATE.HUNTING) {
-                this._state = STATE.IDLE; // re-check the custom flag fresh next lobby
-                // _tickIdle()'s near-black+bar branch never sleeps (fast reaction from
-                // IDLE), so we need a sleep here or this spins and starves the event loop.
+            // This match's own loading screen and intro: not a new match, and its
+            // title must stay unread. Nothing here looks like the custom lobby any
+            // more, so the lobby flag must not be refreshed either.
+            if (Date.now() < this._skipIntroUntil) {
+                const frame = await this.deps.captureFrame();
+                if (frame && await this.deps.hasFilledProgressBar(frame)) {
+                    this._skipIntroUntil = Date.now() + (this.deps.skipIntroMs ?? 60000);
+                }
                 await sleep(this.deps.matchPollMs);
+                return;
             }
+            // Intro over: IDLE picks up the next match and refreshes the lobby flag.
+            this._skipMatchActive = false;
+            this._barSightings = 0;
+            this._state = STATE.IDLE;
             return;
         }
 
         const endgameEnabled = this._endgameEnabled();
         const frame = await this.deps.captureFrame();
         if (frame && this._live(generation)) {
+            // A new title is a new match, however the previous one ended.
+            if (await this._checkTitle(generation, frame) || !this._live(generation)) return;
             // Disabled: no end-screen OCR at all; the map stays up until the
             // next loading screen brings a new one.
             const endgame = endgameEnabled ? await this.deps.detectEndgame(frame) : {seen: false};
@@ -279,6 +371,11 @@ class DetectionStateMachine {
         }
         await sleep(this.deps.matchPollMs);
     }
+}
+
+/** @returns {string} `Realm/Map`, or the bare map when the realm was not read */
+function mapKey({ realm, map }) {
+    return realm ? `${realm}/${map}` : map;
 }
 
 function sleep(ms) {

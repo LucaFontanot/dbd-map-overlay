@@ -8,6 +8,7 @@ const img = document.getElementById('map');
 const frame = document.getElementById('frame');
 const FLEX = {start: 'flex-start', center: 'center', end: 'flex-end'};
 let url = null;
+let manualDraggable = false;
 
 function hide() {
     img.hidden = true;
@@ -35,7 +36,37 @@ window.overlay.onMapChange((bytes, size, opacity, draggable, rotation, layout) =
         document.body.style.justifyContent = FLEX[layout.align.x] || 'center';
         document.body.style.alignItems = FLEX[layout.align.y] || 'center';
     }
-    document.body.style.webkitAppRegion = draggable ? 'drag' : 'no-drag';
+    manualDraggable = !!draggable && window.overlay.manualDrag;
+    document.body.style.webkitAppRegion = draggable && !manualDraggable ? 'drag' : 'no-drag';
 });
 
 window.overlay.onMapHide(hide);
+
+if (window.overlay.manualDrag) {
+    let pointer = null;
+    const end = () => {
+        if (pointer === null) return;
+        pointer = null;
+        window.overlay.drag('end');
+    };
+    document.addEventListener('pointerdown', (e) => {
+        if (!manualDraggable || e.button !== 0) return;
+        pointer = e.pointerId;
+        document.body.setPointerCapture(pointer);
+        window.overlay.drag('start');
+    });
+    document.addEventListener('pointermove', (e) => {
+        if (e.pointerId !== pointer) return;
+        // Released where the page could not see it
+        if (e.buttons & 1) window.overlay.drag('move');
+        else end();
+    });
+    document.addEventListener('pointerup', () => {
+        if (pointer !== null) window.overlay.drag('move');
+        end();
+    });
+    document.addEventListener('pointercancel', end);
+    window.addEventListener('blur', end);
+    // The browser's own image drag would cancel the pointer
+    document.addEventListener('dragstart', (e) => e.preventDefault());
+}

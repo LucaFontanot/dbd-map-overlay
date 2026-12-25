@@ -79,4 +79,33 @@ function rotatedSize({width, height, rotation}) {
     };
 }
 
-module.exports = {computeOverlayPosition, overlayAlign, overlayArea, presetToGlide, rotatedSize};
+// Index of the display the overlay goes on. The display id is tried first: the
+// array order changes when a monitor is docked or reordered. A saved index
+// without an id (older installs) or an id that is gone falls back to the index.
+function resolveDisplayIndex(displays, {id, index} = {}) {
+    const byId = id === null || id === undefined ? -1 : displays.findIndex(d => String(d.id) === String(id));
+    if (byId !== -1) return byId;
+    const n = parseInt(index);
+    return displays[n] ? n : 0;
+}
+
+// Pulls a rectangle that is entirely outside every area into the nearest one;
+// anything still partly visible stays exactly where the user dragged it.
+function clampToAreas(rect, areas) {
+    let nearest = null;
+    for (const area of areas) {
+        const dx = Math.max(area.x - (rect.x + rect.width), rect.x - (area.x + area.width));
+        const dy = Math.max(area.y - (rect.y + rect.height), rect.y - (area.y + area.height));
+        if (dx < 0 && dy < 0) return {x: rect.x, y: rect.y};
+        const distance = Math.hypot(Math.max(0, dx), Math.max(0, dy));
+        if (!nearest || distance < nearest.distance) nearest = {area, distance};
+    }
+    if (!nearest) return {x: rect.x, y: rect.y};
+    const {area} = nearest;
+    return {
+        x: Math.max(area.x, Math.min(rect.x, area.x + area.width - rect.width)),
+        y: Math.max(area.y, Math.min(rect.y, area.y + area.height - rect.height))
+    };
+}
+
+module.exports = {clampToAreas, computeOverlayPosition, overlayAlign, overlayArea, presetToGlide, resolveDisplayIndex, rotatedSize};

@@ -2,7 +2,7 @@
   <div class="pa-6">
     <v-alert type="info" icon="mdi-monitor-screenshot" class="mb-6">
       Use Borderless or Windowed mode. In Exclusive Fullscreen, Windows stops rendering the game while
-      you're tabbed out, so a loading screen that happens while you're alt-tabbed is missed.
+      you're tabbed out, so a map name shown while you're alt-tabbed is missed.
     </v-alert>
 
     <v-row>
@@ -11,7 +11,7 @@
         <v-select :model-value="settings.get('ocrLanguage') || 'all'" :items="languages" hide-details
                   prepend-inner-icon="mdi-translate" @update:model-value="setLanguage"/>
         <div class="text-caption opacity-60 mt-2">
-          A single language is faster. Its model (about 10 MB) downloads the first time detection runs.
+          Pick the language the game itself is set to. Some languages download a small model the first time.
         </div>
       </v-col>
       <v-col cols="12" md="6">
@@ -36,7 +36,7 @@
             Needs the Auto-detect switch in the top bar to be on.
           </template>
           <template v-else>
-            Watches the screen for loading screens and reads the map name on its own.
+            Watches the game and reads the map name when it appears at the start of the match.
             Try keybind mode if you notice lag spikes during matches.
           </template>
         </div>
@@ -53,6 +53,14 @@
         </template>
       </v-alert>
     </v-expand-transition>
+
+    <!-- "It does nothing" reports: say what the detector sees, not only that it is on -->
+    <v-list v-if="health" class="bg-transparent pa-0 mt-4" density="compact">
+      <v-list-item class="px-0" :prepend-icon="health.icon" :base-color="health.color"
+                   :title="health.title" :subtitle="health.hint"/>
+      <v-list-item v-if="lastRead" class="px-0" prepend-icon="mdi-text-recognition"
+                   :title="lastRead" subtitle="Last text read from the game"/>
+    </v-list>
 
     <v-expand-transition>
       <v-alert v-if="status" :type="statusType" class="mt-5" :title="statusTitle">
@@ -100,12 +108,42 @@ import {ui, notify} from '../../services/ui';
 import {OCR_LANGUAGES, VC_REDIST_URL} from '../../services/constants';
 import {hotkeys, acceleratorToDisplay} from '../../services/hotkeys';
 
-const languages = [{value: 'all', title: 'All languages (slow)'}, ...OCR_LANGUAGES];
+// 'all' is only the "not chosen yet" value: detection does not start with it
+const languages = computed(() => (settings.get('ocrLanguage') || 'all') === 'all'
+    ? [{value: 'all', title: 'Not set', props: {disabled: true}}, ...OCR_LANGUAGES]
+    : OCR_LANGUAGES);
 const modes = [
   {value: 'automatic', title: 'Automatic (watches the screen)'},
   {value: 'keybind', title: 'Keybind (press a key to detect)'},
 ];
 const creators = computed(() => [{title: 'Any creator', value: ''}, ...catalog.state.creators.map(c => ({title: c, value: c}))]);
+
+const health = computed(() => {
+  const h = detection.state.health;
+  if (!detection.enabled || !h || !h.running) return null;
+  const c = h.capture;
+  const ok = {icon: 'mdi-check-circle-outline', color: 'success'};
+  const bad = {icon: 'mdi-alert-circle-outline', color: 'warning'};
+  switch (c.state) {
+    case 'ok':
+      return {...ok, title: `Game window found (${c.width}×${c.height})`, hint: 'The map name is read at the start of a match'};
+    case 'missing':
+      return {...bad, title: 'Game window not found', hint: 'Start Dead by Daylight, then come back here'};
+    case 'minimized':
+      return {...bad, title: 'The game is minimized', hint: 'It cannot be read while minimized'};
+    case 'blank':
+      return {...bad, title: 'The game picture is blank', hint: 'Normal for a moment while loading. If it stays, set the game to Borderless or Windowed'};
+    case 'error':
+      return {...bad, title: 'The game window cannot be captured', hint: c.message};
+    default:
+      return {icon: 'mdi-dots-horizontal', title: detection.mode === 'keybind' ? 'Waiting for the detect key' : 'Looking for the game…', hint: ''};
+  }
+});
+const lastRead = computed(() => {
+  const read = detection.state.health?.lastRead;
+  if (!detection.enabled || !read) return '';
+  return `${new Date(read.at).toLocaleTimeString()}: ${read.map ? read.map : `no map in "${read.text}"`}`;
+});
 
 const status = computed(() => detection.state.modelStatus);
 const statusType = computed(() => ({downloading: 'info', ready: 'success', error: 'error'})[status.value?.state] || 'info');

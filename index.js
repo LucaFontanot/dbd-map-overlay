@@ -1,5 +1,6 @@
 global.dirname = __dirname
 const {spawn} = require('child_process');
+const {constants} = require('os');
 const isWayland = require("./src/core/is-wayland");
 
 if (isWayland() && !process.argv.includes('--ozone-platform=x11')) {
@@ -18,12 +19,19 @@ if (isWayland() && !process.argv.includes('--ozone-platform=x11')) {
         process.exit(1);
     });
 
-    child.on('exit', (code) => {
-        process.exit(code);
+    child.on('exit', (code, signal) => {
+        process.exit(signal ? 128 + constants.signals[signal] : code);
+    });
+
+    // Chromium turns SIGINT/SIGTERM/SIGHUP into a quit of this wrapper, which
+    // would orphan the real app: pass it on and leave when the child does.
+    require('electron').app.on('before-quit', (event) => {
+        event.preventDefault();
+        child.kill();
     });
 } else {
 
-    const {app, BrowserWindow, dialog} = require('electron')
+    const {app, BrowserWindow} = require('electron')
     // First, so the Debug log export also has the startup lines of every module.
     const {installConsoleCapture, registerLogIpc} = require("./src/core/logs");
     installConsoleCapture()
@@ -55,29 +63,9 @@ if (isWayland() && !process.argv.includes('--ozone-platform=x11')) {
     const gotLock = app.requestSingleInstanceLock();
 
     if (!gotLock) {
-        if (process.argv.length <= 1) {
-            console.log("Another instance is already running.");
-            app.whenReady().then(async () => {
-                const tempWin = new BrowserWindow({show: false});
-
-                await dialog.showMessageBox(tempWin, {
-                    type: 'info',
-                    title: 'App already running',
-                    message: 'The application is already running.',
-                    buttons: ['OK']
-                });
-
-                app.quit();
-            });
-        } else {
-            // `electron index.js` (dev) also lands here with argv length 2 and
-            // no show-map= arg -- log it so the silent quit is explainable.
-            if (!process.argv.some(arg => arg.startsWith('show-map='))) {
-                console.log("Another instance is already running; forwarding args and exiting.");
-            }
-            console.log(`Sending args to application: ${process.argv.slice(1).join(" ")}`);
-            app.quit();
-        }
+        // The running instance gets our argv through second-instance
+        console.log(`Another instance is already running; forwarding args: ${process.argv.slice(1).join(" ")}`);
+        app.quit();
         return;
     }
 
@@ -119,6 +107,11 @@ if (isWayland() && !process.argv.includes('--ozone-platform=x11')) {
                 mainWindow.send('external-map-command', mapKey);
             }
         });
+        // A plain relaunch: the user wants the window, maybe hidden in the tray
+        if (!args.some(arg => arg.startsWith('show-map='))) {
+            mainWindow.show();
+            mainWindow.focus();
+        }
         console.log(`Received args from second instance: ${args.join(" ")}`);
     });
 

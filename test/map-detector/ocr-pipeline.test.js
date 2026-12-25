@@ -50,7 +50,7 @@ test('reads the map name off a real capture with a dense grass/foliage backgroun
         [["freddy fazbear's pizza", "Freddy Fazbear's Pizza"]],
         ['withered isle']
     );
-    const lines = await recognizeLines(load('map-name-crop-freddy-fazbears-pizza.png'));
+    const lines = await recognizeLines(await load('map-name-crop-freddy-fazbears-pizza.png'));
     const result = matcher.matchLines(lines);
     assert.equal(result?.map, "Freddy Fazbear's Pizza");
     // Realms come back as the realm key (lowercase) unless i18n translates them.
@@ -63,7 +63,7 @@ test('reads the map name off a real capture with a misty swamp background', asyn
         [['forgotten ruins', 'Forgotten Ruins']],
         ['the decimated borgo']
     );
-    const lines = await recognizeLines(load('map-name-crop-forgotten-ruins.png'));
+    const lines = await recognizeLines(await load('map-name-crop-forgotten-ruins.png'));
     const result = matcher.matchLines(lines);
     assert.equal(result?.map, 'Forgotten Ruins');
     assert.equal(result?.realm, 'the decimated borgo');
@@ -77,6 +77,6 @@ test('reads the map name off a full-resolution loading screen (no map name shown
     ], ['withered isle']);
     // 4K capture with only the loading tip in the map-name area: the tip lines
     // must not resolve to some unrelated map through the fuzzy fallbacks.
-    const lines = await recognizeLines(load('loading-screen-70.png'));
+    const lines = await recognizeLines(await load('loading-screen-70.png'));
     assert.equal(matcher.matchLines(lines), null);
 });

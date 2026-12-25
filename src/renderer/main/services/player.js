@@ -8,6 +8,7 @@ import {debugLog} from './logger';
 import {settings} from './settings';
 import {catalog} from './catalog';
 import {lobby} from './lobby';
+import {notify} from './ui';
 import {buildPreviewImage} from './overlay-preview';
 
 const {logicalMapKeyFromPath, parseMapPath} = mapMatch;
@@ -32,6 +33,15 @@ function bytesToBase64(bytes) {
         binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
     }
     return btoa(binary);
+}
+
+/** Pushes a pick to the joined lobby (no-op outside one). */
+function shareMap(map, type) {
+    // Hiding is "" for every type: never read the custom dir itself
+    if (map === '') return lobby.setMap('', 'standard');
+    if (type === 'custom') return lobby.setMap(async () => bytesToBase64(await dbd.invoke('read-custom-data', map)), type);
+    if (type === 'standard') return lobby.setMap(map, 'standard');
+    return undefined;
 }
 
 async function sendPreview() {
@@ -65,38 +75,30 @@ export const player = {
             // later creator swaps match against the canonical name, not an
             // artist-specific filename (`Coal Tower 1 - Istari`).
             if (!fromDetector) {
-                const fromPath = logicalMapKeyFromPath(map);
-                if (fromPath) state.lastLogicalMapKey = fromPath;
+                // Custom images have no identity: never keep the previous map's
+                state.lastLogicalMapKey = (type !== 'base64' && logicalMapKeyFromPath(map)) || '';
             }
         }
         if (type === '') return false;
         state.lastMap = map;
-        state.lastMapType = type;
+        // Hiding keeps the type of lastMapCache, so showing it again works
+        if (map !== '') state.lastMapType = type;
         dbd.send('map-change', map, {fromDetector});
         // A map arriving mid-preview (detector, lobby) must not replace the
         // sample map on screen -- it is recorded above and re-covered here.
         if (state.previewActive) sendPreview();
-        if (api) {
-            // Hiding is "" for every type: never read the custom dir itself
-            if (map === '') {
-                await lobby.setMap('', 'standard');
-            } else if (type === 'custom') {
-                const data = await dbd.invoke('read-custom-data', map);
-                await lobby.setMap(bytesToBase64(data), type);
-            } else if (type === 'standard') {
-                await lobby.setMap(map, 'standard');
-            }
-        }
+        if (api) await shareMap(map, type);
         return true;
     },
 
     /**
      * Hide button / hotkey: hide the map, or bring back the last one. Not a
-     * new pick, so auto-detect keeps running (fromDetector).
+     * new pick, so auto-detect keeps running (fromDetector) and teammates keep
+     * their overlay.
      */
     toggle() {
-        if (state.lastMap === '') return this.sendMap(state.lastMapCache, state.lastMapType, true, true);
-        return this.sendMap('', state.lastMapType, true, true);
+        if (state.lastMap === '') return this.sendMap(state.lastMapCache, state.lastMapType, false, true);
+        return this.sendMap('', state.lastMapType, false, true);
     },
 
     /**
@@ -104,10 +106,16 @@ export const player = {
      * @param {{lobby?: boolean}} opts lobby: also push to the lobby (only
      *        rotation is shared; slider ticks would flood the server)
      */
-    refresh({lobby: toLobby = false} = {}) {
-        if (state.previewActive) return sendPreview();
+    async refresh({lobby: toLobby = false} = {}) {
+        // Hidden here only: a refresh must not blank the teammates' overlay
+        const share = toLobby && state.lastMap !== '';
+        if (state.previewActive) {
+            sendPreview();
+            if (share) await shareMap(state.lastMap, state.lastMapType);
+            return;
+        }
         // Re-apply, not a pick: the detector's claim on the overlay must survive
-        return this.sendMap(state.lastMap, state.lastMapType, toLobby, true);
+        await this.sendMap(state.lastMap, state.lastMapType, share, true);
     },
 
     async rotate() {
@@ -145,7 +153,8 @@ export const player = {
      * filter is a per-match overlay pick; Settings owns the saved default.
      */
     async onCreatorLayoutChanged(creator) {
-        if (!creator) return;
+        // A teammate's image is raw base64, not a path
+        if (!creator || state.lastMapType === 'base64') return;
         const identity = state.lastLogicalMapKey
             || logicalMapKeyFromPath(state.lastMap)
             || logicalMapKeyFromPath(state.lastMapCache);
@@ -202,9 +211,11 @@ export const player = {
         });
         dbd.on('hotkey-pressed', async (key) => {
             await catalog.whenLoaded();
-            const path = catalog.lookup(key);
+            // Renamed or moved since it was bound: closest map, same creator first
+            const path = catalog.lookup(key) || catalog.findClosestMapMatch(key, parseMapPath(key)?.creator);
             if (!path) {
                 debugLog('hotkey::no-map', key);
+                notify(`Hotkey: map not found (${key})`, 'warning');
                 return;
             }
             await this.sendMap(path, catalog.typeOf(path));

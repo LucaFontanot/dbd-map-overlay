@@ -1,7 +1,7 @@
 <template>
   <v-card :class="['map-card', {active}]" :ripple="false" @click="$emit('pick')">
     <div class="thumb">
-      <v-img :src="src" aspect-ratio="1.333" class="thumb-img">
+      <v-img v-if="src" :src="src" aspect-ratio="1.333" class="thumb-img">
         <template #placeholder>
           <div class="d-flex align-center justify-center fill-height">
             <v-progress-circular indeterminate size="22" width="2" color="grey"/>
@@ -13,6 +13,9 @@
           </div>
         </template>
       </v-img>
+      <div v-else class="pending d-flex align-center justify-center">
+        <v-icon icon="mdi-image-outline" size="32" class="opacity-20"/>
+      </div>
       <v-chip v-if="active" size="x-small" color="primary" variant="flat" class="badge" prepend-icon="mdi-eye">
         On overlay
       </v-chip>
@@ -27,6 +30,7 @@
 
 <script setup>
 defineProps({
+  // "" while the thumbnail is being made
   src: {type: String, required: true},
   name: {type: String, required: true},
   realm: {type: String, default: ''},
@@ -63,6 +67,10 @@ defineEmits(['pick']);
 
 .thumb-img :deep(img) {
   object-fit: contain;
+}
+
+.pending {
+  aspect-ratio: 1.333;
 }
 
 .badge {

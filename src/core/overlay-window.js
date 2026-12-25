@@ -1,4 +1,4 @@
-const {BrowserWindow, ipcMain, shell} = require('electron');
+const {BrowserWindow, ipcMain, screen, shell} = require('electron');
 const {lockDownWebContents} = require('./utils');
 const {securePreferences, loadPage} = require('./renderer-pages');
 
@@ -17,9 +17,63 @@ class OverlayWindow {
             if (drag === true) {
                 classInstance.window.setIgnoreMouseEvents(false);
             } else {
+                classInstance.endDrag();
                 classInstance.window.setIgnoreMouseEvents(true);
             }
         });
+        // Linux only (overlay-preload.js): a focusable:false window is ignored
+        // by the window manager there, so -webkit-app-region cannot move it.
+        ipcMain.on('overlay-drag', (event, phase) => {
+            if (!classInstance.window || classInstance.window.isDestroyed()) return
+            if (event.sender !== classInstance.window.webContents) return
+            if (phase === 'start') classInstance.startDrag();
+            else if (phase === 'move') classInstance.moveDrag();
+            else if (phase === 'end') classInstance.endDrag();
+        });
+    }
+
+    startDrag() {
+        if (!this.settings || !this.settings.get('draggable')) return;
+        const cursor = screen.getCursorScreenPoint();
+        const {x, y, width, height} = this.window.getBounds();
+        // getBounds is rounded outward on fractional scaling: feeding that size
+        // back would grow the window, so reuse the size last asked for.
+        this._drag = {dx: cursor.x - x, dy: cursor.y - y, size: this._size || {width, height}};
+    }
+
+    moveDrag() {
+        if (!this._drag) return;
+        const cursor = screen.getCursorScreenPoint();
+        this.window.setBounds({x: cursor.x - this._drag.dx, y: cursor.y - this._drag.dy, ...this._drag.size});
+    }
+
+    endDrag() {
+        if (!this._drag) return;
+        this._drag = null;
+        this.savePosition();
+    }
+
+    /** Ignore window moves until the next setBounds (display layout changing). */
+    holdPosition() {
+        this._hold = true;
+    }
+
+    savePosition() {
+        if (this._moveSaveTimer) {
+            clearTimeout(this._moveSaveTimer);
+            this._moveSaveTimer = null;
+        }
+        if (this._hold) return;
+        if (!this.settings || !this.settings.get('draggable')) return;
+        if (!this.window || this.window.isDestroyed()) return;
+        const bounds = this.window.getBounds();
+        // Not a drag: main parked the overlay here while its display is gone
+        const parked = this._parked;
+        if (parked && Math.abs(bounds.x - parked.x) <= 2 && Math.abs(bounds.y - parked.y) <= 2) return;
+        this._parked = null;
+        if (this.settings.get('overlayX') === bounds.x && this.settings.get('overlayY') === bounds.y) return;
+        this.settings.set('overlayX', bounds.x);
+        this.settings.set('overlayY', bounds.y);
     }
 
     show() {
@@ -42,6 +96,7 @@ class OverlayWindow {
             alwaysOnTop: true,
             frame: false,
             transparent: true,
+            title: "DBD Map Overlay - Overlay",
             webPreferences: securePreferences('overlay-preload.js')
         })
         loadPage(this.window, 'overlay')
@@ -65,18 +120,7 @@ class OverlayWindow {
             }, 1000);
         }
 
-        const savePosition = () => {
-            if (this._moveSaveTimer) {
-                clearTimeout(this._moveSaveTimer);
-                this._moveSaveTimer = null;
-            }
-            if (!this.settings || !this.settings.get('draggable')) return;
-            if (!this.window || this.window.isDestroyed()) return;
-            const bounds = this.window.getBounds();
-            if (this.settings.get('overlayX') === bounds.x && this.settings.get('overlayY') === bounds.y) return;
-            this.settings.set('overlayX', bounds.x);
-            this.settings.set('overlayY', bounds.y);
-        };
+        const savePosition = () => this.savePosition();
         this.window.on('moved', savePosition);
         this.window.on('move', () => {
             if (!this.settings || !this.settings.get('draggable')) return;
@@ -97,8 +141,18 @@ class OverlayWindow {
         }
     }
 
-    setBounds(bounds) {
+    /** @param {{temporary?: boolean}} opts temporary: do not save this position as the user's */
+    setBounds(bounds, {temporary = false} = {}) {
+        this._hold = false;
         if (this.window) {
+            this._size = {width: bounds.width, height: bounds.height};
+            // A map change mid-drag resizes the overlay without pulling it off the cursor
+            if (this._drag) {
+                this._drag.size = this._size;
+                this.moveDrag();
+                return;
+            }
+            this._parked = temporary ? {x: bounds.x, y: bounds.y} : null;
             this.window.setBounds(bounds);
         }
     }
@@ -117,6 +171,7 @@ class OverlayWindow {
     }
 
     close() {
+        this._drag = null;
         if (this._moveSaveTimer) {
             clearTimeout(this._moveSaveTimer);
             this._moveSaveTimer = null;

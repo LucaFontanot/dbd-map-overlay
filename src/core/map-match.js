@@ -45,14 +45,20 @@ function parseMapPath(filePath) {
     return {creator: 'Custom', realm: 'Custom', map, base};
 }
 
+/**
+ * Comparison form of a name in any script: lower case, no accents, apostrophes or
+ * punctuation. Letters are matched by Unicode class: an `a-z` whitelist here used
+ * to erase Cyrillic, Greek, Thai, Korean, Japanese and Chinese names completely.
+ */
 function foldName(s) {
     return String(s || '')
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
+        .normalize('NFKD')
+        .replace(/\p{M}/gu, '')
         .toLowerCase()
-        .replace(/[''`´’]/g, '')
-        .replace(/[^a-z0-9]+/g, ' ')
-        .replace(/\s+/g, ' ')
+        .replace(/ı/g, 'i')
+        .replace(/ł/g, 'l')
+        .replace(/['`´’‘]/g, '')
+        .replace(/[^\p{L}\p{N}]+/gu, ' ')
         .trim();
 }
 
@@ -273,6 +279,8 @@ function findClosestMapMatch(mapKey, pathLookup, preferredCreator, opts = {}) {
     const allKeys = Object.keys(pathLookup);
     const {realm, map: mapName} = splitRealmMap(normalizedKey);
 
+    if (!foldName(mapName)) return null; // nothing to compare: every name would "contain" it
+
     const exactMatch = key => foldName(stripExtension(key)) === foldName(normalizedKey);
     const partialMatch = key => foldName(key).includes(foldName(normalizedKey));
 
@@ -298,6 +306,7 @@ function findClosestMapMatch(mapKey, pathLookup, preferredCreator, opts = {}) {
 
 module.exports = {
     foldName,
+    canonicalMapName,
     levenshtein,
     parseMapPath,
     logicalMapKeyFromPath,

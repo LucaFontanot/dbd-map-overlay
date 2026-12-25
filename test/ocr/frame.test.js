@@ -1,7 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const sharp = require('sharp');
-const { cropRect, framePixels } = require('../../src/core/ocr/frame');
+const { loadFixture } = require('../helpers/ocr');
+const { cropRect, framePixels, isBlankFrame } = require('../../src/core/ocr/frame');
 const { MAP_NAME_ROI } = require('../../src/core/map-detector/rois');
 const { ROI: ENDGAME_ROI } = require('../../src/core/map-detector/endgame-detector');
 const { ROI: LOBBY_ROI } = require('../../src/core/map-detector/lobby-classifier');
@@ -33,18 +33,34 @@ test('1366x768 endgame corner: the case that threw "bad extract area"', () => {
     assert.deepEqual(cropRect(1366, 768, ENDGAME_ROI), { left: 1024, top: 691, width: 342, height: 77 });
 });
 
-test('sharp accepts every crop, from encoded and raw frames alike', async () => {
+test('crops to RGB, alpha removed, for every window size', () => {
     for (const [width, height] of SIZES) {
-        const raw = { data: Buffer.alloc(width * height * 4, 128), width, height, channels: 4 };
-        const png = await sharp(raw.data, { raw: { width, height, channels: 4 } }).png().toBuffer();
+        const frame = { data: Buffer.alloc(width * height * 4, 128), width, height, channels: 4 };
         for (const [name, roi] of Object.entries(ROIS)) {
             const expected = cropRect(width, height, roi);
-            for (const [kind, frame] of [['png', png], ['raw', raw]]) {
-                const pixels = await framePixels(frame, roi);
-                assert.equal(pixels.width, expected.width, `${name} @ ${width}x${height} (${kind})`);
-                assert.equal(pixels.height, expected.height, `${name} @ ${width}x${height} (${kind})`);
-                assert.equal(pixels.data.length, expected.width * expected.height * 3, 'RGB, alpha removed');
-            }
+            const pixels = framePixels(frame, roi);
+            assert.equal(pixels.width, expected.width, `${name} @ ${width}x${height}`);
+            assert.equal(pixels.height, expected.height, `${name} @ ${width}x${height}`);
+            assert.equal(pixels.data.length, expected.width * expected.height * 3);
         }
     }
+});
+
+test('shrinking averages every source pixel and keeps the aspect ratio', () => {
+    // 8x4 checkerboard of black and white: any average over whole pixels is mid grey.
+    const width = 8, height = 4;
+    const data = Buffer.alloc(width * height * 4, 255);
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) if ((x + y) % 2) data.fill(0, (y * width + x) * 4, (y * width + x) * 4 + 3);
+    const small = framePixels({ data, width, height, channels: 4 }, { x: 0, y: 0 }, 2);
+    assert.deepEqual([small.width, small.height], [4, 2]);
+    for (const value of small.data) assert.ok(Math.abs(value - 128) <= 1, `got ${value}`);
+    // Non-integer ratios must not drift outside 0-255 or read past the edge.
+    const white = framePixels({ data: Buffer.alloc(1366 * 768 * 4, 255), width: 1366, height: 768, channels: 4 }, MAP_NAME_ROI, 97);
+    assert.ok(white.data.every(v => v === 255));
+});
+
+test('isBlankFrame: solid captures only', async () => {
+    const solid = { data: Buffer.alloc(320 * 180 * 4, 0), width: 320, height: 180, channels: 4 };
+    assert.equal(isBlankFrame(solid), true);
+    assert.equal(isBlankFrame(await loadFixture('loading-screen-70.png')), false);
 });

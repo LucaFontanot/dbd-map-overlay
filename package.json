@@ -1,7 +1,7 @@
 {
   "name": "dbd-map",
   "desktopName": "dbd-map.desktop",
-  "version": "1.7.2",
+  "version": "1.8.0",
   "description": "Overlay for DBD maps",
   "main": "index.js",
   "author": "Luca <admin@lucaservers.com>",
@@ -46,7 +46,8 @@
     },
     "files": [
       "!static/*",
-      "!scripts/*",
+      "!scripts/**",
+      "!build/ocr-models/**",
       "!dist/*",
       "!maps/*",
       "!.git/*",
@@ -63,19 +64,24 @@
       "!picture-hash.js",
       "!AGENTS.md",
       "!node_modules/onnxruntime-node/bin/napi-v6/darwin/**",
+      "!node_modules/onnxruntime-node/bin/napi-v6/*/arm64/**",
       "!node_modules/onnxruntime-node/bin/napi-v6/*/*/libonnxruntime_providers_*",
       "!node_modules/onnxruntime-node/bin/napi-v6/*/*/DirectML.dll",
       "!node_modules/onnxruntime-node/bin/napi-v6/*/*/dxcompiler.dll",
       "!node_modules/onnxruntime-node/bin/napi-v6/*/*/dxil.dll"
     ],
     "asarUnpack": [
-      "node_modules/sharp/**",
-      "node_modules/@img/**",
       "node_modules/node-screenshots/**/*.node",
       "node_modules/node-screenshots-*/**/*.node",
       "node_modules/onnxruntime-node/bin/**/*.node",
       "node_modules/onnxruntime-node/bin/**/*.so*",
       "node_modules/onnxruntime-node/bin/**/*.dll"
+    ],
+    "extraResources": [
+      {
+        "from": "build/ocr-models",
+        "to": "ocr-models"
+      }
     ],
     "nsis": {
       "oneClick": false,
@@ -89,6 +95,7 @@
     "electron": "^40.4.1",
     "electron-builder": "^26.15.0",
     "marked": "^17.0.2",
+    "sharp": "^0.34.5",
     "vite": "^6.4.4",
     "vite-plugin-vuetify": "^2.1.3",
     "vue": "^3.5.43",
@@ -101,11 +108,6 @@
     "js-yaml": "^5.4.2",
     "node-screenshots": "^0.2.8",
     "onnxruntime-node": "^1.30.0",
-    "paddleocr": "^1.2.0",
-    "sharp": "^0.34.5"
-  },
-  "optionalDependencies": {
-    "@img/sharp-libvips-win32-x64": "^1.2.4",
-    "@img/sharp-win32-x64": "^0.34.5"
+    "paddleocr": "^1.2.0"
   }
 }

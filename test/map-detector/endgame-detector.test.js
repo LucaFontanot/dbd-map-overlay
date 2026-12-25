@@ -2,6 +2,7 @@ const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const sharp = require('sharp');
 const { EndgameDetector } = require('../../src/core/map-detector/endgame-detector');
+const { loadFrame } = require('../../scripts/lib/load-frame');
 const { missingModelsReason, createOcrService, loadFixture: load } = require('../helpers/ocr');
 
 // Real OCR: these fixtures are decoded by the production engine (PaddleOCR), so
@@ -15,7 +16,7 @@ before(async () => {
     ocr = createOcrService();
     detector = new EndgameDetector(ocr, []);
     // Warm the ONNX sessions here so the timing test measures inference, not model init.
-    await detector.detectEndgame(load('endgame-public-scoreboard.png'));
+    await detector.detectEndgame(await load('endgame-public-scoreboard.png'));
 });
 
 after(async () => {
@@ -25,13 +26,13 @@ after(async () => {
 // Real endgame screens must not just be seen but read confidently -- a confident
 // read is what lets the state machine clear the overlay on a single pass.
 async function assertEndgame(fixture) {
-    const result = await detector.detectEndgame(load(fixture));
+    const result = await detector.detectEndgame(await load(fixture));
     assert.ok(result.seen, `${fixture}: expected the endgame keyword to be seen`);
     assert.ok(result.confident, `${fixture}: expected a confident read of the CONTINUE button`);
 }
 
 async function assertNotEndgame(fixture) {
-    const result = await detector.detectEndgame(load(fixture));
+    const result = await detector.detectEndgame(await load(fixture));
     assert.ok(!result.seen, `${fixture}: must not read as an endgame screen`);
 }
 
@@ -99,7 +100,7 @@ function frameWithCornerText(word) {
         <rect width="1920" height="1080" fill="#111111"/>
         <text x="1700" y="1050" font-size="36" fill="#ffffff" font-family="sans-serif" text-anchor="middle">${word}</text>
     </svg>`;
-    return sharp(Buffer.from(svg)).png().toBuffer();
+    return loadFrame(sharp(Buffer.from(svg)));
 }
 
 test('matches the keyword as a whole word only, not as a substring of another word', async (t) => {
@@ -112,8 +113,9 @@ test('matches the keyword as a whole word only, not as a substring of another wo
 
 test('detects the endgame screen quickly (small bounded ROI, not a full-frame OCR pass)', async (t) => {
     if (SKIP) return t.skip(SKIP);
+    const frame = await load('endgame-public-scoreboard.png');
     const t0 = Date.now();
-    await detector.detectEndgame(load('endgame-public-scoreboard.png'));
+    await detector.detectEndgame(frame);
     const elapsed = Date.now() - t0;
     // ~230 ms alone vs ~1.5 s for a full-frame pass on this 4K fixture. 400 ms
     // flaked under `node --test` running the other OCR suites in parallel; 800 ms

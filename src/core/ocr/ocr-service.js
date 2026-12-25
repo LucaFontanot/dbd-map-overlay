@@ -9,10 +9,9 @@
  * <userData>/ocr-models via ModelStore, one recognition model per script group
  * (see model-catalog.js), created lazily and kept until dispose().
  *
- * Callers pass a frame (encoded image Buffer or raw capture, see frame.js) plus
- * an optional fractional ROI; the crop and the RGB conversion happen here on
- * sharp's thread pool, the inference in OcrEngine inside a worker thread
- * (ocr-worker.js), so the 150-250 ms of CPU per frame never blocks the
+ * Callers pass a raw frame (see frame.js) plus an optional fractional ROI; the
+ * crop, the shrink and the RGB conversion happen here in a few milliseconds, the
+ * inference in OcrEngine inside a worker thread (ocr-worker.js), so it never blocks the
  * Electron main event loop. Only the cropped RGB pixels cross the thread
  * boundary, transferred rather than copied. Images are fed raw —
  * PaddleOCR's own pre-processing beats the blur/threshold chain that was tuned
@@ -21,7 +20,7 @@
  *
  * Usage:
  *   const ocr = new OcrService({ modelsDir });
- *   const { items, text } = await ocr.recognize(pngBuffer, { language: 'eng' });
+ *   const { items, text } = await ocr.recognize(frame, { language: 'eng' });
  *   await ocr.dispose();
  */
 
@@ -29,6 +28,10 @@ const path = require('path');
 const { Worker } = require('worker_threads');
 const { OcrEngine, ERROR_CODES } = require('./ocr-engine');
 const { framePixels } = require('./frame');
+
+// onnxruntime's Linux build uploads usage events to Microsoft unless this is set.
+// Here and not in the worker: only the main thread's process.env reaches native code.
+process.env.ORT_DISABLE_TELEMETRY = '1';
 
 /** Worker crashed or could not start (distinct from the runtime failing to load inside it). */
 const WORKER_FAILED = 'OCR_WORKER_FAILED';
@@ -47,13 +50,15 @@ class OcrService {
     /**
      * @param {object} options
      * @param {string} options.modelsDir directory holding the downloaded models
+     * @param {string} [options.bundledDir] read-only models shipped with the app
      * @param {string|(() => string)} [options.language] game language code, used when a call does not pass one
      * @param {(progress: {modelId: string, receivedBytes: number, totalBytes: number}) => void} [options.onDownloadProgress]
      * @param {boolean} [options.inProcess] run the engine on the calling thread
      *   (no worker); also forced by OCR_IN_PROCESS=1 for debugging
      */
-    constructor({ modelsDir, language, onDownloadProgress, inProcess }) {
+    constructor({ modelsDir, bundledDir, language, onDownloadProgress, inProcess }) {
         this.modelsDir = modelsDir;
+        this.bundledDir = bundledDir || null;
         this.language = language || 'all';
         this.onDownloadProgress = onDownloadProgress || null;
         this.inProcess = inProcess ?? process.env.OCR_IN_PROCESS === '1';
@@ -82,19 +87,16 @@ class OcrService {
      * Runs OCR on one frame. With no language hint ('all') the script groups are
      * tried in order and the first that reads anything wins.
      *
-     * @param {Buffer|{data: Buffer, width: number, height: number, channels?: number}} frame screenshot (encoded image or raw capture)
-     * @param {{language?: string, roi?: {x: number, y: number, width?: number, height?: number}}} [options]
+     * @param {{data: Buffer, width: number, height: number, channels?: number}} frame raw capture
+     * @param {{language?: string, roi?: {x: number, y: number, width?: number, height?: number}, maxHeight?: number, detectSide?: number}} [options]
+     *   maxHeight shrinks a taller crop, detectSide is the detector's longest side
      * @returns {Promise<{items: Array<{text: string, confidence: number, box: object}>, text: string}>}
      */
-    async recognize(frame, { language, roi } = {}) {
+    async recognize(frame, { language, roi, maxHeight, detectSide } = {}) {
         const lang = language || this._language();
-        const pixels = await framePixels(frame, roi);
-        if (this.inProcess) return this._local().recognize(pixels, lang);
-        // Copy into a buffer we own (sharp's output may not be detachable) and
-        // transfer it: the worker gets the bytes without a second copy.
-        const data = new Uint8Array(pixels.data.length);
-        data.set(pixels.data);
-        return this._call('recognize', { language: lang, pixels: { width: pixels.width, height: pixels.height, data } }, [data.buffer]);
+        const pixels = framePixels(frame, roi, maxHeight);
+        if (this.inProcess) return this._local().recognize(pixels, lang, { detectSide });
+        return this._call('recognize', { language: lang, pixels, detectSide }, [pixels.data.buffer]);
     }
 
     /**
@@ -115,6 +117,7 @@ class OcrService {
         if (!this._engine) {
             this._engine = new OcrEngine({
                 modelsDir: this.modelsDir,
+                bundledDir: this.bundledDir,
                 onDownloadProgress: (progress) => this.onDownloadProgress && this.onDownloadProgress(progress),
             });
         }
@@ -146,7 +149,7 @@ class OcrService {
 
     _ensureWorker() {
         if (this._worker) return this._worker;
-        const worker = new Worker(WORKER_SCRIPT, { workerData: { modelsDir: this.modelsDir } });
+        const worker = new Worker(WORKER_SCRIPT, { workerData: { modelsDir: this.modelsDir, bundledDir: this.bundledDir } });
         worker.unref();
         worker.on('message', (msg) => this._onMessage(msg));
         worker.on('error', (err) => this._onWorkerGone(worker, codedError(`OCR worker crashed: ${err && err.message || err}`, WORKER_FAILED)));

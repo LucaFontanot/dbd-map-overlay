@@ -24,15 +24,16 @@
  *
  * IPC handles exposed to the renderer:
  *   map-detector-status           → returns Boolean (is detection running, either mode)
+ *   map-detector-health           → snapshot of _health; also pushed on every change
  *   map-detector-reload-realms    → re-scans photo dir for new realm names
  *   map-detector-start-automatic  → startAutomatic()
  *   map-detector-stop-automatic   → stopAutomatic()
  */
 
-const { ipcMain, app } = require('electron');
+const { ipcMain, app, nativeImage } = require('electron');
 const path = require('path');
 const fs = require('fs');
-const { Window } = require('node-screenshots');
+const { GameCapture } = require('./capture/game-window');
 const { OcrMatcher } = require('./map-detector/ocr-matcher');
 const { hasFilledProgressBar } = require('./map-detector/screen-state');
 const { EndgameDetector, ROI: ENDGAME_ROI } = require('./map-detector/endgame-detector');
@@ -42,16 +43,12 @@ const { KeybindDetector } = require('./map-detector/keybind-detector');
 const { FALLBACK_REALMS } = require('./map-detector/fallback-realms');
 const { computeMapNameFolds, isRealRealmFolder } = require('./map-detector/realm-catalog');
 const { MAP_NAME_ROI } = require('./map-detector/rois');
+const { findTitleLine, titleRoi } = require('./map-detector/title-line');
 const { OcrService, ERROR_CODES } = require('./ocr/ocr-service');
-const { toSharp, frameSize, cropRect } = require('./ocr/frame');
+const { framePixels } = require('./ocr/frame');
 const { foldName } = require('./map-match');
 
 const debug = process.env.DEBUG === 'true';
-
-const isDbdTitle = (title) => {
-    const lower = (title || '').toLowerCase();
-    return lower.includes('deadbydaylight') || lower.includes('dead by daylight');
-};
 
 // ─── Class ───────────────────────────────────────────────────────────────────
 
@@ -86,6 +83,8 @@ class MapDetector {
         this.ocr = new OcrService({
             // OCR_MODELS_DIR lets the dev CLI and the tests reuse the same models.
             modelsDir: process.env.OCR_MODELS_DIR || path.join(app.getPath('userData'), 'ocr-models'),
+            // The most used models ship with the app (scripts/prebuild.sh): no download on first run.
+            bundledDir: app.isPackaged ? path.join(process.resourcesPath, 'ocr-models') : path.join(global.dirname, 'build', 'ocr-models'),
             // Read per call: the user can change the game language while the app runs.
             language: () => this._language(),
             onDownloadProgress: ({ modelId, receivedBytes, totalBytes }) => {
@@ -122,10 +121,12 @@ class MapDetector {
         /** Last model status sent to the UI, so a later recovery can clear a stale error. */
         this._lastModelState = null;
 
-        /** @type {import('node-screenshots').Window|null} the DBD window found last tick */
-        this._dbdWindow = null;
-        /** Last window-lookup outcome, logged only when it changes. */
+        this.capture = new GameCapture();
+        /** Last capture outcome, logged and sent to the UI only when it changes. */
         this._captureLog = null;
+
+        /** What Settings → Detection shows; kept here because errors can precede the window. */
+        this._health = { running: false, capture: { state: 'unknown' }, lastRead: null, model: null };
 
         this._loadI18n();
         this._setupIPC();
@@ -241,6 +242,7 @@ class MapDetector {
 
     _setupIPC() {
         ipcMain.handle('map-detector-status', () => !!(this._stateMachine || this._keybindDetector));
+        ipcMain.handle('map-detector-health', () => this._health);
         ipcMain.handle('map-detector-reload-realms', () => this._loadRealmKeys());
         ipcMain.handle('map-detector-start-automatic', () => this.startAutomatic());
         ipcMain.handle('map-detector-stop-automatic', () => this.stopAutomatic());
@@ -266,7 +268,13 @@ class MapDetector {
      */
     _sendModelStatus(status) {
         this._lastModelState = status.state;
+        this._setHealth({ model: status });
         this.mainWindow.send('map-detector-model-status', status);
+    }
+
+    _setHealth(change) {
+        this._health = { ...this._health, ...change };
+        this.mainWindow.send('map-detector-health', this._health);
     }
 
     /** @param {Error} err */
@@ -308,9 +316,10 @@ class MapDetector {
                 this._noteOcrWorking();
                 return custom;
             },
-            recognizeMapText: async (frame) => this._recognizeMapText(frame),
+            findTitle: (frame) => this._findTitle(frame),
+            recognizeMapText: (frame, title) => this._recognizeMapText(frame, title),
             detectEndgame: async (frame) => {
-                if (debug) await this._saveDebugCrop(frame, ENDGAME_ROI, 'endgame-crop');
+                if (debug) this._saveDebugCrop(frame, ENDGAME_ROI, 'endgame-crop');
                 const endgame = await this._endgameDetector.detectEndgame(frame);
                 this._noteOcrWorking();
                 return endgame;
@@ -330,10 +339,14 @@ class MapDetector {
                 // every loading screen cost more than keeping them. They are only
                 // released when detection is switched off (stopAutomatic).
             },
+            onError: (err) => {
+                if (live()) this._sendModelError(err);
+            },
             detectInCustoms: () => this.settings.get('detectInCustoms') !== false,
             endgameEnabled: () => this.settings.get('endgameDetection') === true,
             idlePollMs: 1500,
             huntPollMs: 350,
+            huntWideReadMs: 1000,
             // While the loading bar is still up the hunt only re-checks the bar, no OCR.
             huntBarPollMs: 1000,
             // After a hunt that found nothing (usually a false loading-bar positive)
@@ -346,7 +359,8 @@ class MapDetector {
             // finish loading, so they can run well past a solo/custom-match's load time.
             // Waiting on the bar is cheap, so the whole hunt may last this long.
             huntTimeoutMs: 120000,
-            matchPollMs: 2500,
+            // The title stays up for a few seconds: this must fit in there twice.
+            matchPollMs: 2000,
         });
         return this._stateMachine;
     }
@@ -362,7 +376,8 @@ class MapDetector {
         const live = () => generation === this._generation;
         this._keybindDetector = new KeybindDetector({
             captureFrame: () => this._captureDBD(),
-            recognizeMapText: async (frame) => this._recognizeMapText(frame),
+            findTitle: (frame) => this._findTitle(frame),
+            recognizeMapText: (frame, title) => this._recognizeMapText(frame, title),
             onMapDetected: (detectionKey) => {
                 if (!live()) return;
                 console.log(`MapDetector: matched -> ${detectionKey}`);
@@ -405,6 +420,8 @@ class MapDetector {
         // stopAutomatic() bumps the generation, so everything wired up from here
         // on belongs to this run only.
         const generation = this._generation;
+        this._captureLog = null;
+        this._setHealth({ running: true, capture: { state: 'unknown' }, lastRead: null });
         if (this._mode() === 'keybind') {
             this._ensureKeybindDetector().start();
         } else {
@@ -438,92 +455,76 @@ class MapDetector {
         this._keybindDetector = null;
         this._endgameDetector = null;
         this._lobbyClassifier = null;
-        this._dbdWindow = null;
+        this.capture.reset();
+        this._captureLog = null;
+        this._lastModelState = null;
+        this._setHealth({ running: false, capture: { state: 'unknown' }, lastRead: null, model: null });
         await this.ocr.dispose();
     }
 
-    /** Logs a window-lookup outcome only when it differs from the previous tick's. */
-    _logCapture(state, message) {
-        if (this._captureLog === state) return;
-        this._captureLog = state;
-        console.log(`MapDetector: ${message}`);
-    }
-
-    /** @returns {import('node-screenshots').Window|null} the DBD window, from the cache when still valid */
-    _findDbdWindow() {
-        if (this._dbdWindow) {
-            try {
-                if (isDbdTitle(this._dbdWindow.title())) return this._dbdWindow;
-            } catch {
-                // the window is gone: fall through to a fresh enumeration
-            }
-            this._dbdWindow = null;
-        }
-        const windows = Window.all();
-        const window = windows.find(w => {
-            try { return isDbdTitle(w.title()); } catch { return false; }
-        }) || null;
-        if (!window) {
-            this._logCapture('missing', `DBD window not found among ${windows.length} window(s): ${windows.map(w => { try { return w.title() || '[untitled]'; } catch { return '[unknown]'; } }).join(', ')}`);
-            return null;
-        }
-        this._dbdWindow = window;
-        return window;
-    }
-
     /**
-     * Captures the DeadByDaylight window as a raw RGBA frame
-     * ({data, width, height, channels}): no PNG encode here and decode in every
-     * consumer, sharp reads the pixels directly (see ocr/frame.js).
+     * Grabs the game window as a raw RGBA frame and keeps the health panel current.
      * @returns {Promise<{data: Buffer, width: number, height: number, channels: number}|null>}
      */
     async _captureDBD() {
-        const start = performance.now();
-        const window = this._findDbdWindow();
-        if (!window) return null;
-
-        let image;
-        try {
-            image = await window.captureImage();
-        } catch (err) {
-            // A stale handle (window closed/recreated between ticks): look it up again next tick.
-            this._dbdWindow = null;
-            this._logCapture('error', `DBD window capture failed (${err.message})`);
-            return null;
+        const generation = this._generation;
+        const frame = await this.capture.grab();
+        if (generation !== this._generation) return null; // stopped meanwhile
+        const status = this.capture.status;
+        const key = [status.state, status.width, status.height, status.via, status.message].join('|');
+        if (this._captureLog !== key) {
+            this._captureLog = key;
+            console.log(`MapDetector: game capture ${JSON.stringify(status)}`);
+            this._setHealth({ capture: status });
         }
-        const data = await image.toRaw();
-        const frame = { data, width: image.width, height: image.height, channels: 4 };
-        this._logCapture(`ok:${frame.width}x${frame.height}`, `capturing DBD window "${window.title()}" (${frame.width}x${frame.height}), first capture took ${Math.round(performance.now() - start)} ms`);
-        debug && console.log(`MapDetector: window capture took ${Math.round(performance.now() - start)} ms`);
         return frame;
     }
 
+    /** @returns {{x: number, y: number, width: number, height: number}|null} crop around the title, when its rule is on screen */
+    _findTitle(frame) {
+        const line = findTitleLine(frame);
+        return line ? titleRoi(line, frame) : null;
+    }
+
     /**
-     * @param {Buffer|object} frame encoded image or raw capture (see ocr/frame.js)
+     * @param {object} frame raw capture
+     * @param {object|null} [title] crop from _findTitle; without it the whole title area is read
      * @returns {Promise<{realm: string|null, map: string}|null>}
      */
-    async _recognizeMapText(frame) {
-        if (debug) await this._saveDebugCrop(frame, MAP_NAME_ROI, 'crop');
+    async _recognizeMapText(frame, title) {
+        const roi = title || MAP_NAME_ROI;
+        if (debug) this._saveDebugCrop(frame, roi, title ? 'title' : 'crop');
 
         const started = performance.now();
-        const { items } = await this.ocr.recognize(frame, { roi: MAP_NAME_ROI });
+        // Sizes measured on synthetic titles in all languages: smaller starts losing thin letters.
+        const { items } = await this.ocr.recognize(frame, title
+            ? { roi, maxHeight: 224, detectSide: 800 }
+            : { roi, maxHeight: 480, detectSide: 960 });
         this._noteOcrWorking();
-        const lines = items.map(i => i.text.trim()).filter(text => text.length > 3);
-        console.log(`MapDetector: OCR in ${Math.round(performance.now() - started)} ms, lines: ${lines.length ? lines.join(' | ') : '<none>'}`);
-        if (!lines.length) return null;
-
-        return this.ocrMatcher.matchLines(lines);
+        // Two characters are a full name in some languages ("血屋", Blood Lodge).
+        const lines = items.map(i => i.text.trim()).filter(text => text.length >= 2);
+        const result = lines.length ? this.ocrMatcher.matchLines(lines) : null;
+        console.log(`MapDetector: OCR (${title ? 'title' : 'wide'}) in ${Math.round(performance.now() - started)} ms, lines: ${lines.length ? lines.join(' | ') : '<none>'}`);
+        if (lines.length) {
+            this._setHealth({ lastRead: { at: Date.now(), text: lines.slice(0, 3).join(' / ').slice(0, 120), map: result ? result.map : null } });
+        }
+        return result;
     }
 
     /** Opt-in only (DEBUG=true). Writes the OCR'd region to userData, never process.cwd(). */
-    async _saveDebugCrop(frame, roi, suffix) {
+    _saveDebugCrop(frame, roi, suffix) {
         try {
-            const { width, height } = await frameSize(frame);
+            const { width, height, data } = framePixels(frame, roi);
+            const bgra = Buffer.alloc(width * height * 4, 255);
+            for (let i = 0, o = 0; i < data.length; i += 3, o += 4) {
+                bgra[o] = data[i + 2];
+                bgra[o + 1] = data[i + 1];
+                bgra[o + 2] = data[i];
+            }
             const debugDir = path.join(app.getPath('userData'), 'debug-crops');
             fs.mkdirSync(debugDir, { recursive: true });
-            const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-            const file = `${stamp}-${suffix}.png`;
-            await toSharp(frame).extract(cropRect(width, height, roi)).png().toFile(path.join(debugDir, file));
+            const file = `${new Date().toISOString().replace(/[:.]/g, '-')}-${suffix}.png`;
+            fs.writeFileSync(path.join(debugDir, file), nativeImage.createFromBitmap(bgra, { width, height }).toPNG());
             console.log(`MapDetector: [DEBUG] saved ${suffix} image to ${debugDir} (${file})`);
         } catch (err) {
             console.warn(`MapDetector: [DEBUG] failed to save ${suffix} image:`, err.message);

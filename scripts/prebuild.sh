@@ -3,7 +3,7 @@
 # Eseguito automaticamente prima di electron-builder.
 #
 # Gestisce:
-#   - sharp: binari Windows (.dll) da @img/sharp-win32-x64 e @img/sharp-libvips-win32-x64
+#   - modelli OCR inclusi nel pacchetto (build/ocr-models)
 #   - node-screenshots: .node NAPI-RS per win32/linux (tranne la piattaforma corrente)
 set -euo pipefail
 
@@ -34,26 +34,12 @@ declare -A PLATFORM_TRIPLES=(
 )
 
 ###############################################################################
-# sharp — Windows x64
+# Modelli OCR inclusi nel pacchetto: detection + latino + cirillico (~20 MB).
+# Le altre lingue si scaricano al primo avvio del detector.
 ###############################################################################
-install_sharp_win() {
-  local SHARP_VERSION
-  SHARP_VERSION=$(node -e "console.log(require('./node_modules/sharp/package.json').version)")
-
-  for pkg in "@img/sharp-win32-x64" "@img/sharp-libvips-win32-x64"; do
-    local dir="node_modules/${pkg}"
-    if [ -d "$dir" ] && [ "$(ls -A "$dir" 2>/dev/null)" ]; then
-      echo "[sharp] $pkg già presente, skip"
-      continue
-    fi
-
-    echo "[sharp] Download $pkg@$SHARP_VERSION..."
-    local tarball
-    tarball=$(npm pack "$pkg@$SHARP_VERSION" --silent --pack-destination /tmp 2>/dev/null)
-    mkdir -p "$dir"
-    tar -xzf "/tmp/$tarball" -C "$dir" --strip-components=1
-    rm -f "/tmp/$tarball"
-    echo "  OK"
+fetch_ocr_models() {
+  for lang in eng rus; do
+    node scripts/fetch-ocr-models.js --lang="$lang" --out=build/ocr-models
   done
 }
 
@@ -125,8 +111,7 @@ should_skip_triple() {
 echo "=== prebuild: download binari nativi cross-platform ==="
 echo ""
 
-# Sharp
-install_sharp_win
+fetch_ocr_models
 
 echo ""
 

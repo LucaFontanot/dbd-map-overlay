@@ -3,12 +3,15 @@ const path = require("path");
 const {autoUpdater} = require("electron-updater");
 const fs = require("fs");
 const { imageSize } = require('image-size')
-const { computeOverlayPosition, overlayAlign, overlayArea, rotatedSize } = require('./overlay-position');
+const { clampToAreas, computeOverlayPosition, overlayAlign, overlayArea, resolveDisplayIndex, rotatedSize } = require('./overlay-position');
 const { safeJoin, lockDownWebContents } = require('./utils');
 const { securePreferences, loadPage } = require('./renderer-pages');
 const isWayland = require('./is-wayland');
 
 const debug = process.env.DEBUG === 'true';
+
+// Docking fires a burst of display events; wait until the layout settles
+const DISPLAY_CHANGE_DEBOUNCE_MS = 500;
 
 class MainWindow {
 
@@ -64,10 +67,75 @@ class MainWindow {
                 console.error('map-change failed:', err);
             }
         });
-        settings.on('change', () => {
+        settings.on('change', (key, value) => {
+            // The renderer picks a monitor by index: remember which display that is
+            if (key === 'monitor') this.saveMonitorId(value);
             this.send('settings-updated', settings.forRenderer());
         });
+        // `screen` is unusable before ready
+        app.whenReady().then(() => this.watchDisplays());
         this.registerUpdater();
+    }
+
+    saveMonitorId(index) {
+        const display = screen.getAllDisplays()[index];
+        if (display && display.id !== this.settings.get('monitorId')) this.settings.set('monitorId', display.id);
+    }
+
+    watchDisplays() {
+        // Index saved before monitorId existed. The default 0 is left alone:
+        // it may never have been a choice.
+        const saved = parseInt(this.settings.get('monitor'));
+        if (saved > 0 && this.settings.get('monitorId') === null) this.saveMonitorId(saved);
+        this.syncMonitorIndex();
+        let timer = null;
+        const onChange = () => {
+            clearTimeout(timer);
+            // The OS may move the overlay off a lost display: that is not a drag
+            if (this.overlayBox) this.overlayWindow.holdPosition();
+            timer = setTimeout(() => {
+                this.syncMonitorIndex();
+                if (this.overlayBox) this.placeOverlay(this.overlayBox);
+            }, DISPLAY_CHANGE_DEBOUNCE_MS);
+        };
+        screen.on('display-added', onChange);
+        screen.on('display-removed', onChange);
+        screen.on('display-metrics-changed', onChange);
+    }
+
+    // The settings page selects by index, so keep it pointing at the saved display
+    syncMonitorIndex() {
+        const displays = screen.getAllDisplays();
+        const id = this.settings.get('monitorId');
+        const index = resolveDisplayIndex(displays, {id, index: this.settings.get('monitor')});
+        if (displays[index] && displays[index].id === id && index !== this.settings.get('monitor')) {
+            this.settings.set('monitor', index);
+        }
+    }
+
+    /** Position the overlay window for a map whose rotated box is `box`. */
+    placeOverlay(box) {
+        const settings = this.settings;
+        this.overlayBox = box;
+        const displays = screen.getAllDisplays();
+        if (settings.get('draggable')) {
+            const saved = {x: settings.get('overlayX') || 0, y: settings.get('overlayY') || 0};
+            const {x, y} = clampToAreas({...saved, ...box}, displays.map(d => d.bounds));
+            this.overlayWindow.setBounds({x, y, ...box}, {temporary: x !== saved.x || y !== saved.y});
+            return;
+        }
+        const index = resolveDisplayIndex(displays, {id: settings.get('monitorId'), index: settings.get('monitor')});
+        const {x, y} = computeOverlayPosition({
+            workArea: overlayArea(displays[index] || screen.getPrimaryDisplay(), {platform: process.platform, displayCount: displays.length}),
+            overlayWidth: box.width,
+            overlayHeight: box.height,
+            position: settings.get('position'),
+            glideX: settings.get('glideX'),
+            glideY: settings.get('glideY')
+        });
+        // One setBounds, not setSize + setPosition: on fractional scaling every
+        // call rounds the window outward again, growing it a pixel per call.
+        this.overlayWindow.setBounds({x, y, ...box});
     }
 
     /**
@@ -136,9 +204,6 @@ class MainWindow {
         if (obsCurrent) obsWindow.send('map-change', bytes, settings.get('size'));
         if (!overlayCurrent) return;
         const dimensions = imageSize(imgData);
-        const displays = screen.getAllDisplays();
-        const monitorIndex = parseInt(settings.get('monitor')) || 0;
-        const selectedDisplay = displays[monitorIndex] || displays[0] || screen.getPrimaryDisplay();
         // Window fits the rotated bounding box exactly so arbitrary angles don't
         // clip. No padding: any extra room shows up as a gap between the map
         // and the screen edge, so the corner presets / glide 0-100 could never
@@ -150,19 +215,7 @@ class MainWindow {
             rotation: settings.get('rotation')
         });
         const draggable = settings.get('draggable');
-        const {x, y} = draggable
-            ? {x: settings.get('overlayX') || 0, y: settings.get('overlayY') || 0}
-            : computeOverlayPosition({
-                workArea: overlayArea(selectedDisplay, {platform: process.platform, displayCount: displays.length}),
-                overlayWidth: rotated.width,
-                overlayHeight: rotated.height,
-                position: settings.get('position'),
-                glideX: settings.get('glideX'),
-                glideY: settings.get('glideY')
-            });
-        // One setBounds, not setSize + setPosition: on fractional scaling every
-        // call rounds the window outward again, growing it a pixel per call.
-        overlayWindow.setBounds({x, y, width: rotated.width, height: rotated.height});
+        this.placeOverlay(rotated);
         const layout = {
             box: rotated,
             align: overlayAlign({
@@ -181,6 +234,7 @@ class MainWindow {
     show() {
         if (this.window) {
             if (!this.window.isDestroyed()){
+                if (this.window.isMinimized()) this.window.restore();
                 this.window.show();
                 return
             }

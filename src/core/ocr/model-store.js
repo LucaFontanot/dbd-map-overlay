@@ -210,11 +210,13 @@ async function fetchFromSource(asset, source, onProgress) {
 class ModelStore {
     /**
      * @param {string} modelsDir directory holding one folder per model id
-     * @param {{sourcesFor?: (asset: object) => Array<object>}} [options]
+     * @param {{bundledDir?: string, sourcesFor?: (asset: object) => Array<object>}} [options]
+     *   bundledDir holds models shipped with the app, same layout, never written to
      *   sourcesFor overrides the catalog's source list (tests serve a local archive)
      */
-    constructor(modelsDir, { sourcesFor } = {}) {
+    constructor(modelsDir, { bundledDir, sourcesFor } = {}) {
         this.modelsDir = modelsDir;
+        this.bundledDir = bundledDir || null;
         this.sourcesFor = sourcesFor || sourcesForAsset;
     }
 
@@ -297,7 +299,7 @@ class ModelStore {
      * @returns {Promise<{modelPath: string, dictionary: string[]|null}>}
      */
     async ensure(asset, onProgress) {
-        const cached = this.load(asset);
+        const cached = this.load(asset) || (this.bundledDir && new ModelStore(this.bundledDir).load(asset));
         if (cached) {
             debug && console.log(`ModelStore: ${asset.id} already on disk`);
             return cached;

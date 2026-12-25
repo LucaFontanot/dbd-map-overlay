@@ -7,6 +7,8 @@ import {notify} from './ui';
 const state = reactive({
     // {state: 'downloading'|'ready'|'error', code?, message}
     modelStatus: null,
+    // Snapshot of what the detector sees (MapDetector._health in main)
+    health: null,
     // "pick your game language first" dialog
     languageDialog: false,
 });
@@ -19,22 +21,34 @@ async function restartIfRunning() {
     }
 }
 
+function setModelStatus(status) {
+    clearTimeout(readyTimer);
+    state.modelStatus = status;
+    // Nothing to act on once the model is in place
+    if (status && status.state === 'ready') {
+        readyTimer = setTimeout(() => {
+            state.modelStatus = null;
+        }, 4000);
+    }
+}
+
 export const detection = {
     state,
 
     listen() {
         // A first run downloads the language model; a failed download used to
         // be console-only, which looks exactly like "auto-detect is broken".
-        dbd.on('map-detector-model-status', (status) => {
-            clearTimeout(readyTimer);
-            state.modelStatus = status;
-            // Nothing to act on once the model is in place
-            if (status && status.state === 'ready') {
-                readyTimer = setTimeout(() => {
-                    state.modelStatus = null;
-                }, 4000);
-            }
+        dbd.on('map-detector-model-status', setModelStatus);
+        dbd.on('map-detector-health', (health) => {
+            state.health = health;
         });
+        // Detection starts before this window exists: fetch what it missed,
+        // unless something newer was pushed meanwhile
+        dbd.invoke('map-detector-health').then((health) => {
+            if (state.health) return;
+            state.health = health;
+            if (health.model && health.model.state !== 'ready' && !state.modelStatus) setModelStatus(health.model);
+        }).catch(() => {});
         // Keybind mode: feedback for the detect-map key, the user is in game
         dbd.on('map-detector-keybind-status', (status) => {
             if (!status) return;
@@ -68,6 +82,7 @@ export const detection = {
             await dbd.invoke('map-detector-start-automatic');
         } else {
             await settings.set('mapDetection', false);
+            setModelStatus(null);
             await dbd.invoke('map-detector-stop-automatic');
         }
     },

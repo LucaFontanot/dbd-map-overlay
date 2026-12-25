@@ -55,6 +55,24 @@ export const hotkeys = {
     },
 };
 
+// KeyboardEvent.key → Electron accelerator name, where they differ
+const KEY_NAMES = {ArrowUp: 'Up', ArrowDown: 'Down', ArrowLeft: 'Left', ArrowRight: 'Right', ' ': 'Space', '+': 'Plus'};
+const NUMPAD_NAMES = {
+    NumpadAdd: 'numadd', NumpadSubtract: 'numsub', NumpadMultiply: 'nummult', NumpadDivide: 'numdiv', NumpadDecimal: 'numdec',
+};
+
+function acceleratorKey({key, code = ''}) {
+    // With NumLock off the numpad sends ArrowUp, Home…: only characters count
+    if (key.length === 1 && code.startsWith('Numpad')) {
+        return NUMPAD_NAMES[code] || code.replace('Numpad', 'num');
+    }
+    if (KEY_NAMES[key]) return KEY_NAMES[key];
+    // Electron only takes ASCII: Cyrillic letters, dead keys… go by position
+    const physical = /^(?:Key|Digit)(.)$/.exec(code);
+    if (physical && !/^[!-~]$/.test(key)) return physical[1];
+    return key.length === 1 ? key.toUpperCase() : key;
+}
+
 /** KeyboardEvent → "Ctrl + Shift + K" (modifiers alone give "Ctrl + "). */
 export function keyEventToDisplay(e) {
     const keys = [];
@@ -63,7 +81,7 @@ export function keyEventToDisplay(e) {
     if (e.altKey) keys.push('Alt');
     if (e.shiftKey) keys.push('Shift');
     if (!['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) {
-        keys.push(e.key.length === 1 ? e.key.toUpperCase() : e.key);
+        keys.push(acceleratorKey(e));
     }
     return keys.join(' + ');
 }

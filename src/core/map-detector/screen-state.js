@@ -1,7 +1,5 @@
 'use strict';
 
-const { toSharp, frameSize } = require('../ocr/frame');
-
 const BAR_SCAN_Y_START_FRAC = 0.75;   // search bottom 25% of the frame
 const BAR_SCAN_X_START_FRAC = 0.15;   // ...within the middle 70% of its width
 const BAR_SCAN_X_END_FRAC = 0.85;
@@ -44,34 +42,30 @@ const PLATEAU_MIN_HEIGHT_FRAC = 0.005;
  * of text. Color-agnostic by design -- it only looks at luma, so an event's
  * reskinned red/orange/green loading screen reads the same as the default
  * black one.
- * @param {Buffer|{data: Buffer, width: number, height: number}} frame encoded image or raw capture (see ocr/frame.js)
- * @returns {Promise<boolean>}
+ * @param {{data: Uint8Array, width: number, height: number, channels?: number}} frame raw capture
+ * @returns {boolean}
  */
-async function hasFilledProgressBar(frame) {
-    const { width, height } = await frameSize(frame);
+function hasFilledProgressBar(frame) {
+    const { data, width, height } = frame;
+    const channels = frame.channels || 4;
 
     const yStart = Math.floor(height * BAR_SCAN_Y_START_FRAC);
     const xStart = Math.floor(width * BAR_SCAN_X_START_FRAC);
     const xEnd = Math.floor(width * BAR_SCAN_X_END_FRAC);
-    const rowWidth = xEnd - xStart;
-    if (rowWidth <= 0 || height - yStart <= 0) return false;
+    if (xEnd - xStart <= 0 || height - yStart <= 0) return false;
 
-    // Only the scanned band is decoded to greyscale: a quarter of the rows and
-    // 70% of the columns, instead of the whole 4K frame every idle tick.
-    const { data } = await toSharp(frame)
-        .extract({ left: xStart, top: yStart, width: rowWidth, height: height - yStart })
-        .greyscale()
-        .raw()
-        .toBuffer({ resolveWithObject: true });
-
+    // Every row counts (a bar can be 1% of the height), but 640 columns are
+    // plenty to measure how much of the width is lit.
+    const step = Math.max(1, Math.floor((xEnd - xStart) / 640));
     const fracs = [];
-    for (let row = 0; row < height - yStart; row++) {
-        let bright = 0;
-        const rowOffset = row * rowWidth;
-        for (let x = 0; x < rowWidth; x++) {
-            if (data[rowOffset + x] > BAR_BRIGHT_PIXEL_THRESHOLD) bright++;
+    for (let y = yStart; y < height; y++) {
+        let bright = 0, samples = 0;
+        for (let x = xStart, p = (y * width + xStart) * channels; x < xEnd; x += step, p += step * channels) {
+            samples++;
+            // Rec. 709 luma in integers
+            if ((54 * data[p] + 183 * data[p + 1] + 19 * data[p + 2]) >> 8 > BAR_BRIGHT_PIXEL_THRESHOLD) bright++;
         }
-        fracs.push(bright / rowWidth);
+        fracs.push(bright / samples);
     }
 
     let peakIdx = 0;

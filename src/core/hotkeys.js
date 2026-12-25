@@ -156,10 +156,7 @@ class Hotkeys {
                 }
             }
 
-            // Save and re-register
-            classInstance.settings.set(settingKey, accelerator);
-            classInstance.mainWindow.sendUpdate('System hotkey saved.');
-            classInstance.loadKeys();
+            classInstance.changeSystemHotkey(settingKey, accelerator, 'System hotkey saved.');
         });
 
         ipcMain.on('reset-system-hotkey', (event, payload) => {
@@ -173,10 +170,25 @@ class Hotkeys {
             const def = SYSTEM_HOTKEY_DEFS[actionId];
             if (!def) return;
 
-            classInstance.settings.set(settingKey, def.defaultAccelerator);
-            classInstance.mainWindow.sendUpdate('Hotkey reset to default.');
-            classInstance.loadKeys();
+            classInstance.changeSystemHotkey(settingKey, def.defaultAccelerator, 'Hotkey reset to default.');
         });
+    }
+
+    /**
+     * Save a system hotkey only if the OS accepts it: a rejected one would
+     * leave the action without any key. loadKeys() then registers either the
+     * new binding or the previous one.
+     * @returns {boolean} whether it was saved
+     */
+    changeSystemHotkey(settingKey, accelerator, savedMessage) {
+        // Our own registrations would make the trial fail
+        globalShortcut.unregisterAll();
+        const ok = safeRegister(accelerator, () => {});
+        if (ok) this.settings.set(settingKey, accelerator);
+        this.loadKeys();
+        this.mainWindow.sendUpdate(ok ? savedMessage
+            : `Failed to register "${acceleratorToDisplay(accelerator)}": the key is not supported or another program uses it. The previous hotkey was kept.`);
+        return ok;
     }
 
     /**

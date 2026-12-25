@@ -28,7 +28,7 @@
       <v-spacer/>
       <NowShowing class="me-3"/>
       <div class="d-flex align-center me-2 detect">
-        <v-switch :model-value="detection.enabled" @update:model-value="toggleDetection"
+        <v-switch :key="switchKey" :model-value="detection.enabled" @update:model-value="toggleDetection"
                   hide-details density="compact" color="primary" class="me-2">
           <template #label>
             <span class="text-body-2">Auto-detect</span>
@@ -85,7 +85,7 @@
 </template>
 
 <script setup>
-import {computed, onMounted, watch} from 'vue';
+import {computed, onMounted, ref, watch} from 'vue';
 import iconUrl from '@images/icon.png';
 import {dbd} from './services/bridge';
 import {debugLog} from './services/logger';
@@ -125,12 +125,17 @@ function select(values) {
   if (values && values.length) ui.view = values[0];
 }
 
+// The switch keeps its own checked state: remount it when a click was refused
+// (language dialog) or it stays on while detection is off
+const switchKey = ref(0);
+
 async function toggleDetection(on) {
   try {
     await detection.setEnabled(on);
   } catch (e) {
     notify(`Auto-detect: ${e.message}`, 'error');
   }
+  if (detection.enabled !== on) switchKey.value++;
 }
 
 function openObs() {
@@ -154,6 +159,9 @@ detection.listen();
 onMounted(async () => {
   dbd.invoke('app-info').then(info => Object.assign(ui.info, info));
   await settings.init();
+  // Before the sync, which can take minutes on a first run; map hotkeys wait
+  // for the catalog themselves
+  hotkeys.load();
   ui.galleryCreator = settings.get('preferredCreator') || '';
   const progress = dbd.on('maps-sync-progress', (text) => {
     if (text) ui.loading.text = text;
@@ -169,12 +177,8 @@ onMounted(async () => {
   }
   ui.loading.text = 'Loading maps';
   await catalog.load();
-  ui.loading.text = 'Generating cache';
-  await catalog.buildThumbnails((done, total) => {
-    ui.loading.text = `Generating cache (${done}/${total})`;
-  });
   ui.loading.active = false;
-  await hotkeys.load();
+  catalog.buildThumbnails();
   if (settings.get('disableFaqPopup') !== true) {
     notify('Map not showing over the game in fullscreen? Check the FAQ.', 'surface-variant', 10000);
   }

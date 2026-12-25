@@ -20,7 +20,7 @@ class ObsWindow {
             width: 700,
             height: 700,
             webPreferences: securePreferences('overlay-preload.js'),
-            title: "DBD Map Overlay for OBS",
+            title: "DBD Map Overlay - OBS",
             icon: path.join(global.dirname, "build", "icon.png")
         })
         this.window.webContents.on('did-finish-load', () => {

@@ -437,3 +437,124 @@ test('onMatchEnded reports why the match ended', async (t) => {
     assert.ok(await waitFor(() => calls.onMatchEnded.length > 0));
     assert.match(calls.onMatchEnded[0], /end screen confident read: "CONTINUE" \(0\.99\)/);
 });
+
+// ── The title rule (deps.findTitle) ──────────────────────────────────────────
+
+/** The fake title shows on 'intro' only, wherever the machine happens to be. */
+const withTitle = (overrides = {}) => buildDeps({
+    findTitle: (frame) => (frame === 'intro' ? { x: 0, y: 0.8, width: 0.4, height: 0.2 } : null),
+    recognizeMapText: async (frame) => (frame === 'intro' ? { realm: 'Autohaven Wreckers', map: 'Blood Lodge' } : null),
+    ...overrides,
+});
+
+test('title rule: a map is detected without any loading bar (missed, too fast, or reskinned)', async (t) => {
+    const { deps, calls, world } = withTitle();
+    const sm = startMachine(t, deps);
+    world.screen = 'intro';
+    assert.ok(await waitFor(() => sm.state === 'MATCH_ACTIVE'));
+    await sleep(40); // the title stays up for seconds: reported once
+    assert.deepEqual(calls.onMapDetected, ['Autohaven Wreckers/Blood Lodge']);
+});
+
+test('title rule: the next match is detected from MATCH_ACTIVE with no end screen and no loading bar', async (t) => {
+    let map = 'Blood Lodge';
+    const { deps, calls, world } = withTitle({
+        endgameEnabled: () => false,
+        recognizeMapText: async () => ({ realm: 'Autohaven Wreckers', map }),
+    });
+    const sm = startMachine(t, deps);
+    world.screen = 'intro';
+    assert.ok(await waitFor(() => sm.state === 'MATCH_ACTIVE'));
+    world.screen = 'gameplay';
+    await sleep(30);
+    map = 'Gas Heaven';
+    world.screen = 'intro';
+    assert.ok(await waitFor(() => calls.onMapDetected.length === 2));
+    assert.deepEqual(calls.onMapDetected, ['Autohaven Wreckers/Blood Lodge', 'Autohaven Wreckers/Gas Heaven']);
+});
+
+test('title rule: a map read without its realm needs a second matching read', async (t) => {
+    const reads = ['Wrong Map', 'Blood Lodge', 'Blood Lodge'];
+    let n = 0;
+    const { deps, calls, world } = withTitle({ recognizeMapText: async () => ({ realm: null, map: reads[Math.min(n++, 2)] }) });
+    const sm = startMachine(t, deps);
+    world.screen = 'intro';
+    assert.ok(await waitFor(() => sm.state === 'MATCH_ACTIVE'));
+    assert.deepEqual(calls.onMapDetected, ['Blood Lodge']);
+});
+
+test('title rule: scenery that looks like a rule costs a few reads, then a pause', async (t) => {
+    let reads = 0;
+    const { deps, calls, world } = withTitle({ titleReads: 3, titleRetryMs: 5000, recognizeMapText: async () => { reads++; return null; } });
+    startMachine(t, deps);
+    world.screen = 'intro';
+    await sleep(120);
+    assert.equal(reads, 3);
+    assert.deepEqual(calls.onMapDetected, []);
+});
+
+test('title rule: a custom match is skipped when detectInCustoms is off', async (t) => {
+    const { deps, calls, world } = withTitle({
+        detectInCustoms: () => false,
+        isCustomLobby: async (frame) => frame === 'lobby',
+    });
+    startMachine(t, deps);
+    await sleep(20);
+    world.screen = 'intro';
+    await sleep(80);
+    assert.deepEqual(calls.onMapDetected, []);
+});
+
+test('title rule: found during a hunt, it is read instead of the wide area', async (t) => {
+    const rois = [];
+    const { deps, world } = withTitle({
+        huntOcrWindowMs: 5000,
+        huntWideReadMs: 5000,
+        recognizeMapText: async (frame, roi) => { rois.push(roi); return frame === 'intro' ? { realm: 'Autohaven Wreckers', map: 'Blood Lodge' } : null; },
+    });
+    const sm = startMachine(t, deps);
+    world.screen = 'loading';
+    assert.ok(await waitFor(() => sm.state === 'HUNTING'));
+    world.screen = 'gameplay';
+    await sleep(60);
+    assert.deepEqual(rois, [null], 'the wide area is read once per huntWideReadMs');
+    world.screen = 'intro';
+    assert.ok(await waitFor(() => sm.state === 'MATCH_ACTIVE'));
+    assert.equal(rois.length, 2);
+    assert.ok(rois[1]);
+});
+
+test('an error repeating on every tick is logged and reported once', async (t) => {
+    const errors = [];
+    const logged = t.mock.method(console, 'error', () => {});
+    const { deps } = buildDeps({ captureFrame: async () => { throw new Error('no windows here'); }, onError: err => errors.push(err.message) });
+    startMachine(t, deps);
+    await sleep(60);
+    assert.deepEqual(errors, ['no windows here']);
+    assert.equal(logged.mock.callCount(), 1);
+});
+
+test('detectInCustoms=false: the custom match stays skipped through its own loading screen and intro', async (t) => {
+    const { deps, calls, world } = buildDeps({
+        detectInCustoms: () => false,
+        isCustomLobby: async (frame) => frame === 'lobby',
+        findTitle: (frame) => (frame === 'intro' ? { x: 0, y: 0.7, width: 0.5, height: 0.2 } : null),
+        recognizeMapText: async () => ({ realm: 'Backwater Swamp', map: 'Blood Lodge' }),
+        skipIntroMs: 150,
+    });
+    const sm = startMachine(t, deps);
+    await sleep(20);
+    world.screen = 'loading';
+    assert.ok(await waitFor(() => sm.state === 'MATCH_ACTIVE'));
+    await sleep(60); // many more bar sightings than a new hunt needs
+    world.screen = 'black';
+    await sleep(30);
+    world.screen = 'intro';
+    await sleep(40);
+    assert.deepEqual(calls.onMapDetected, []);
+    // The next, public match is read as usual
+    world.screen = 'gameplay';
+    await sleep(180);
+    world.screen = 'intro';
+    assert.ok(await waitFor(() => calls.onMapDetected.length === 1));
+});

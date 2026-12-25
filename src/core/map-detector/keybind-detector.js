@@ -79,7 +79,7 @@ class KeybindDetector {
                 }
                 sawWindow = true;
                 reads++;
-                const result = await this.deps.recognizeMapText(frame);
+                const result = await this.deps.recognizeMapText(frame, this.deps.findTitle ? this.deps.findTitle(frame) : null);
                 if (!this._live(generation)) return;
                 if (result) {
                     const key = result.realm ? `${result.realm}/${result.map}` : result.map;

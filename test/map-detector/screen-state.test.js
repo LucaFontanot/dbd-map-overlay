@@ -3,10 +3,11 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const sharp = require('sharp');
+const { loadFrame } = require('../../scripts/lib/load-frame');
 const { hasFilledProgressBar } = require('../../src/core/map-detector/screen-state');
 
 const FIXTURES = path.join(__dirname, '..', 'fixtures', 'map-detector');
-const load = name => fs.readFileSync(path.join(FIXTURES, name));
+const load = name => loadFrame(path.join(FIXTURES, name));
 
 /**
  * A solid background with an optional bright horizontal bar in the bottom
@@ -26,7 +27,7 @@ async function syntheticFrame({ width = 1920, height = 1080, background, barWidt
         const svg = `<svg width="${width}" height="${height}"><rect x="${barX}" y="${barY}" width="${barW}" height="${barH}" fill="white"/></svg>`;
         layers.push({ input: Buffer.from(svg) });
     }
-    return sharp({ create: { width, height, channels: 3, background } }).composite(layers).png().toBuffer();
+    return loadFrame(sharp({ create: { width, height, channels: 3, background } }).composite(layers));
 }
 
 /**
@@ -49,20 +50,20 @@ async function spikeFrame({ width = 1920, height = 1080, baseFrac = 0.35, taperR
         [cx, baseY - taperRows],
     ];
     const svg = `<svg width="${width}" height="${height}"><polygon points="${points.map(p => p.join(',')).join(' ')}" fill="white"/></svg>`;
-    return sharp({ create: { width, height, channels: 3, background: { r: 8, g: 8, b: 8 } } })
-        .composite([{ input: Buffer.from(svg) }]).png().toBuffer();
+    return loadFrame(sharp({ create: { width, height, channels: 3, background: { r: 8, g: 8, b: 8 } } })
+        .composite([{ input: Buffer.from(svg) }]));
 }
 
 test('progress-bar scan: finds the bar on the real loading screen at 100% UI scale', async () => {
-    assert.ok(await hasFilledProgressBar(load('loading-screen-100.png')));
+    assert.ok(hasFilledProgressBar(await load('loading-screen-100.png')));
 });
 
 test('progress-bar scan: finds the bar on the real loading screen at 70% UI scale (bar sits at a different y position than 100% scale)', async () => {
-    assert.ok(await hasFilledProgressBar(load('loading-screen-70.png')));
+    assert.ok(hasFilledProgressBar(await load('loading-screen-70.png')));
 });
 
 test('progress-bar scan: does NOT find a bar on the boot splash (its brightest row is wide but not isolated the way a real bar is)', async () => {
-    assert.ok(!(await hasFilledProgressBar(load('boot-splash.png'))));
+    assert.ok(!(hasFilledProgressBar(await load('boot-splash.png'))));
 });
 
 test('progress-bar scan: does NOT false-positive on normal UI screens', async () => {
@@ -75,7 +76,7 @@ test('progress-bar scan: does NOT false-positive on normal UI screens', async ()
         'endgame-public-scoreboard.png',
         'offering-screen.png',
     ]) {
-        assert.ok(!(await hasFilledProgressBar(load(name))), `${name} should NOT read as a loading bar`);
+        assert.ok(!(hasFilledProgressBar(await load(name))), `${name} should NOT read as a loading bar`);
     }
 });
 
@@ -85,7 +86,7 @@ test('progress-bar scan: does NOT false-positive on DBD\'s own client boot scree
     // to satisfy the fill-range and isolation checks the same way a real bar
     // does. This is what led to adding the plateau check.
     for (const name of ['boot-autosave-notice.png', 'boot-epilepsy-warning.png']) {
-        assert.ok(!(await hasFilledProgressBar(load(name))), `${name} should NOT read as a loading bar`);
+        assert.ok(!(hasFilledProgressBar(await load(name))), `${name} should NOT read as a loading bar`);
     }
 });
 
@@ -105,7 +106,7 @@ test('progress-bar scan: an isolated bar reads the same regardless of background
     for (const background of backgrounds) {
         const frame = await syntheticFrame({ background, barWidthFrac: 0.4 });
         assert.ok(
-            await hasFilledProgressBar(frame),
+            hasFilledProgressBar(frame),
             `bar should be found against background rgb(${background.r},${background.g},${background.b})`
         );
     }
@@ -113,7 +114,7 @@ test('progress-bar scan: an isolated bar reads the same regardless of background
 
 test('progress-bar scan: rejects a bar that is too wide (a menu divider/HUD row, not an actual progress bar)', async () => {
     const frame = await syntheticFrame({ background: { r: 10, g: 10, b: 10 }, barWidthFrac: 1.0 });
-    assert.ok(!(await hasFilledProgressBar(frame)));
+    assert.ok(!(hasFilledProgressBar(frame)));
 });
 
 test('progress-bar scan: rejects a bounded-width bright row with no isolation (busy UI, not an otherwise-empty loading-screen background)', async () => {
@@ -127,7 +128,7 @@ test('progress-bar scan: rejects a bounded-width bright row with no isolation (b
         barYFrac: 0.75,
         barHeightFrac: 0.25,
     });
-    assert.ok(!(await hasFilledProgressBar(frame)));
+    assert.ok(!(hasFilledProgressBar(frame)));
 });
 
 test('progress-bar scan: rejects a bounded, isolated spike that tapers instead of holding a plateau (a line of text, not a bar)', async () => {
@@ -136,14 +137,5 @@ test('progress-bar scan: rejects a bounded, isolated spike that tapers instead o
     // it, same signature as a real bar right up until you look at whether it
     // holds its brightness across more than a couple of rows.
     const frame = await spikeFrame({});
-    assert.ok(!(await hasFilledProgressBar(frame)));
-});
-
-test('raw RGBA captures (what the live window grab returns) classify exactly like their PNG', async () => {
-    for (const name of fs.readdirSync(FIXTURES).filter(f => f.endsWith('.png'))) {
-        const png = load(name);
-        const { data, info } = await sharp(png).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
-        const raw = { data, width: info.width, height: info.height, channels: info.channels };
-        assert.equal(await hasFilledProgressBar(raw), await hasFilledProgressBar(png), name);
-    }
+    assert.ok(!(hasFilledProgressBar(frame)));
 });

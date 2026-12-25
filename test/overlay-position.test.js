@@ -127,3 +127,31 @@ test('overlayArea keeps the work area on Windows and single-monitor Linux', () =
     assert.deepStrictEqual(overlayArea(display, {platform: 'win32', displayCount: 3}), display.workArea);
     assert.deepStrictEqual(overlayArea(display, {platform: 'linux', displayCount: 1}), display.workArea);
 });
+
+test('resolveDisplayIndex follows the saved display id across a reorder', () => {
+    const {resolveDisplayIndex} = require('../src/core/overlay-position');
+    const displays = [{id: 30}, {id: 10}, {id: 20}];
+    assert.strictEqual(resolveDisplayIndex(displays, {id: 10, index: 0}), 1);
+    // Old settings: index only, also stored as a string
+    assert.strictEqual(resolveDisplayIndex(displays, {id: null, index: 2}), 2);
+    assert.strictEqual(resolveDisplayIndex(displays, {id: undefined, index: '1'}), 1);
+    // Display unplugged: index, then the first one
+    assert.strictEqual(resolveDisplayIndex(displays, {id: 99, index: 1}), 1);
+    assert.strictEqual(resolveDisplayIndex(displays, {id: 99, index: 7}), 0);
+    assert.strictEqual(resolveDisplayIndex(displays, {id: null, index: 'x'}), 0);
+});
+
+test('clampToAreas only moves a rectangle that is off every display', () => {
+    const {clampToAreas} = require('../src/core/overlay-position');
+    const areas = [{x: 0, y: 0, width: 1920, height: 1080}, {x: 1920, y: 200, width: 1280, height: 720}];
+    const at = (x, y) => clampToAreas({x, y, width: 250, height: 200}, areas);
+    assert.deepStrictEqual(at(100, 100), {x: 100, y: 100});
+    assert.deepStrictEqual(at(-200, 100), {x: -200, y: 100});
+    assert.deepStrictEqual(at(1800, 150), {x: 1800, y: 150});
+    assert.deepStrictEqual(at(5000, 300), {x: 2950, y: 300});
+    assert.deepStrictEqual(at(-900, -900), {x: 0, y: 0});
+    assert.deepStrictEqual(at(2500, 1000), {x: 2500, y: 720});
+    // Touching the edge from outside shows nothing
+    assert.deepStrictEqual(at(-250, 0), {x: 0, y: 0});
+    assert.deepStrictEqual(clampToAreas({x: 5, y: 6, width: 1, height: 1}, []), {x: 5, y: 6});
+});

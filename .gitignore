@@ -142,3 +142,6 @@ CLAUDE.md
 scripts/localization/i18n/
 scripts/localization/langs/
 scripts/localization/localization_output.json
+
+# OCR models shipped with the app (scripts/prebuild.sh)
+build/ocr-models/

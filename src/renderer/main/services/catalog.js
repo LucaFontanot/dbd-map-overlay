@@ -61,14 +61,16 @@ const state = reactive({
 });
 
 // Gallery thumbnails: path → object URL of a small WebP made in this renderer
-// from the file bytes (Chromium's decoder, off the main thread). Built for
-// every map while the startup loading screen is up, like the old blob cache,
-// but downscaled: maps are up to 3840 px and 200 full-size decodes cost
-// hundreds of MB. Never sharp in main: on Linux its addon binds GLib calls to
+// from the file bytes (Chromium's decoder, off the main thread). Built in the
+// background for every map after startup, and downscaled: maps are up to
+// 3840 px and 200 full-size decodes cost hundreds of MB. Never sharp in main: on Linux its addon binds GLib calls to
 // Chromium's system GLib and crashes Electron (see user-data.js).
 const THUMB_SIZE = 480;
 const THUMB_WORKERS = 4;
 const thumbs = shallowReactive(new Map());
+// Only the latest build may store thumbnails: an older one can hold a custom
+// image that was overwritten meanwhile
+let thumbRun = 0;
 
 async function makeThumbnail(path, type) {
     const bytes = await dbd.invoke(type === 'custom' ? 'read-custom-data' : 'read-photo-data', path);
@@ -156,46 +158,45 @@ export const catalog = {
     /** Custom maps changed on disk: re-read the lists, drop cached custom images. */
     async reload() {
         state.customVersion++;
+        thumbRun++;
         // Custom files can be overwritten under the same name: never reuse their thumbnails
         for (const path of [...thumbs.keys()]) {
             if (customPaths.has(path)) dropThumbnail(path);
         }
         await this.load();
-        await this.buildThumbnails();
+        this.buildThumbnails();
     },
 
     /**
      * Makes the missing gallery thumbnails and drops those of files that are
-     * gone. A map that cannot be decoded keeps no entry (thumbUrl falls back).
-     * @param {(done: number, total: number) => void} [onProgress]
+     * gone. A map that cannot be decoded gets the full image URL.
      */
-    async buildThumbnails(onProgress) {
+    async buildThumbnails() {
+        const run = ++thumbRun;
         const present = new Set(Object.values(pathLookup));
         for (const path of [...thumbs.keys()]) {
             if (!present.has(path)) dropThumbnail(path);
         }
         const queue = [...present].filter(path => !thumbs.has(path));
-        const total = queue.length;
-        let done = 0;
         const worker = async () => {
-            while (queue.length) {
+            while (queue.length && run === thumbRun) {
                 const path = queue.shift();
+                let url = null;
                 try {
-                    const url = await makeThumbnail(path, this.typeOf(path));
-                    if (url) thumbs.set(path, url);
+                    url = await makeThumbnail(path, this.typeOf(path));
                 } catch (e) {
                     debugLog('catalog::thumbnail::error', path, e.message);
                 }
-                done++;
-                if (onProgress) onProgress(done, total);
+                if (run === thumbRun) thumbs.set(path, url || this.imageUrl(path));
+                else if (url) URL.revokeObjectURL(url);
             }
         };
         await Promise.all(Array.from({length: THUMB_WORKERS}, worker));
     },
 
-    /** Gallery image: the cached thumbnail, or the full file if there is none. */
-    thumbUrl(path, type = this.typeOf(path)) {
-        return thumbs.get(path) || this.imageUrl(path, type);
+    /** Gallery image, "" while its thumbnail is still being made. */
+    thumbUrl(path) {
+        return thumbs.get(path) || '';
     },
 
     /** "custom" for files in the custom dir, "standard" for downloaded maps. */

@@ -39,6 +39,24 @@ function codedError(message, code, cause) {
 let runtime = null;
 
 /**
+ * onnxruntime's default is one busy-waiting thread per core: a 0.2 s read then
+ * burned about 1.7 s of CPU across the whole machine, felt in game as a stutter.
+ * Two sleeping threads read the same frame in the same time for a ninth of it.
+ */
+const SESSION_OPTIONS = {
+    intraOpNumThreads: 2,
+    interOpNumThreads: 1,
+    executionMode: 'sequential',
+    extra: { session: { intra_op: { allow_spinning: '0' }, inter_op: { allow_spinning: '0' } } },
+};
+
+/**
+ * Longest side the text detector works at. The model preset scales the SHORT side
+ * up to 736 px instead, which blew small crops up several times for nothing.
+ */
+const DEFAULT_DETECT_SIDE = 960;
+
+/**
  * Loads the native runtime once. Required lazily: both packages pull in
  * native/ESM code that the rest of the app (and the unit tests) must not pay
  * for at startup, and a load failure must surface as a distinct error.
@@ -52,7 +70,13 @@ function loadRuntime() {
         // initializer of every model on every session creation.
         ort.env.logLevel = 'error';
         const { PaddleOcrService } = require('paddleocr');
-        runtime = { ort, PaddleOcrService };
+        // paddleocr creates its sessions without options, so they are added here.
+        const limited = {
+            ...ort,
+            Tensor: ort.Tensor,
+            InferenceSession: { create: (model) => ort.InferenceSession.create(model, SESSION_OPTIONS) },
+        };
+        runtime = { ort: limited, PaddleOcrService };
         return runtime;
     } catch (err) {
         throw codedError(`Could not load the OCR runtime (onnxruntime-node): ${err.message}`, ERROR_CODES.NATIVE_LOAD_FAILED, err);
@@ -63,12 +87,13 @@ class OcrEngine {
     /**
      * @param {object} options
      * @param {string} options.modelsDir directory holding the downloaded models
+     * @param {string} [options.bundledDir] read-only models shipped with the app
      * @param {(progress: {modelId: string, receivedBytes: number, totalBytes: number}) => void} [options.onDownloadProgress]
      * @param {ModelStore} [options.store] injected store (tests)
      * @param {(key: string) => Promise<object>} [options.createService] injected session factory (tests)
      */
-    constructor({ modelsDir, onDownloadProgress, store, createService }) {
-        this.store = store || new ModelStore(modelsDir);
+    constructor({ modelsDir, bundledDir, onDownloadProgress, store, createService }) {
+        this.store = store || new ModelStore(modelsDir, { bundledDir });
         this.onDownloadProgress = onDownloadProgress || null;
         if (createService) this._create = createService;
 
@@ -144,9 +169,10 @@ class OcrEngine {
      *
      * @param {{width: number, height: number, data: Uint8Array}} pixels
      * @param {string} language
+     * @param {{detectSide?: number}} [options] longest side for the text detector
      * @returns {Promise<{items: Array<{text: string, confidence: number, box: object}>, text: string}>}
      */
-    recognize(pixels, language) {
+    recognize(pixels, language, { detectSide = DEFAULT_DETECT_SIDE } = {}) {
         const epoch = this._epoch;
         const stale = () => {
             if (epoch !== this._epoch) throw codedError('OCR engine was disposed while this frame was queued', ERROR_CODES.DISPOSED);
@@ -157,7 +183,7 @@ class OcrEngine {
             for (const key of recognitionModelsFor(language)) {
                 const service = await this._service(key);
                 stale();
-                const results = await service.recognize(pixels);
+                const results = await service.recognize(pixels, { detection: { limitType: 'max', maxSideLength: detectSide } });
                 const parsed = service.processRecognition(results);
                 const items = (parsed.lines || []).flat();
                 if (!first) first = { items, text: parsed.text || '' };

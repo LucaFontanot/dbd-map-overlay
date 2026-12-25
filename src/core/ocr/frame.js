@@ -3,43 +3,18 @@
 /**
  * Frame helpers shared by the OCR service and the screen-state checks.
  *
- * A "frame" is either an encoded image Buffer (PNG fixtures, the dev CLI) or a
- * raw capture `{data, width, height, channels}` straight from node-screenshots
- * (RGBA, no PNG encode/decode round trip per tick). Every consumer goes through
- * `toSharp()`, so both shapes work everywhere.
+ * A frame is a raw capture `{data, width, height, channels}` straight from the
+ * window grab (RGBA). Everything here is plain JavaScript on purpose: sharp's
+ * libvips clashes with the GLib that Electron links on Linux and used to crash
+ * the app, and cropping raw pixels needs no image library anyway. Encoded
+ * images (test fixtures, the dev CLI) are decoded by scripts/lib/load-frame.js.
  */
-
-const sharp = require('sharp');
-
-/** @returns {boolean} whether the frame is a raw pixel capture rather than an encoded image */
-function isRawFrame(frame) {
-    return !!frame && !Buffer.isBuffer(frame) && frame.data && Number.isInteger(frame.width) && Number.isInteger(frame.height);
-}
-
-/**
- * @param {Buffer|{data: Buffer|Uint8Array, width: number, height: number, channels?: number}} frame
- * @returns {import('sharp').Sharp}
- */
-function toSharp(frame) {
-    if (isRawFrame(frame)) {
-        const channels = frame.channels || Math.round(frame.data.length / (frame.width * frame.height));
-        return sharp(frame.data, { raw: { width: frame.width, height: frame.height, channels } });
-    }
-    return sharp(frame);
-}
-
-/** @returns {Promise<{width: number, height: number}>} */
-async function frameSize(frame) {
-    if (isRawFrame(frame)) return { width: frame.width, height: frame.height };
-    const meta = await sharp(frame).metadata();
-    return { width: meta.width || 0, height: meta.height || 0 };
-}
 
 /**
  * Turns a fractional ROI into a pixel rectangle that always lies inside the
  * frame. The origin is floored and the size clamped to what is left of the
  * frame: rounding both (the old code) pushed left+width one pixel past the edge
- * at widths like 1366 with x=0.75, which sharp rejects with "bad extract area".
+ * at widths like 1366 with x=0.75.
  *
  * width/height default to "the rest of the frame", so {x: 0.75, y: 0.9} is the
  * bottom-right corner.
@@ -66,24 +41,102 @@ function cropRect(frameWidth, frameHeight, roi) {
 }
 
 /**
- * Crops a frame and converts it into the raw RGB pixels the OCR runtime
- * expects. Runs on sharp's thread pool, so it never blocks the event loop.
- * @param {Buffer|object} frame
+ * Crops a frame into the raw RGB pixels the OCR runtime expects, shrinking the
+ * crop by area averaging when it is taller than maxHeight. The game scales its
+ * text with the resolution, so a 4K crop only makes the OCR slower.
+ * @param {{data: Uint8Array, width: number, height: number, channels?: number}} frame
  * @param {{x: number, y: number, width?: number, height?: number}} [roi]
- * @returns {Promise<{width: number, height: number, data: Buffer}>}
+ * @param {number} [maxHeight] output height limit in pixels
+ * @returns {{width: number, height: number, data: Uint8Array}}
  */
-async function framePixels(frame, roi) {
-    let image = toSharp(frame);
-    if (roi) {
-        const { width, height } = await frameSize(frame);
-        image = toSharp(frame).extract(cropRect(width, height, roi));
+function framePixels(frame, roi, maxHeight) {
+    const channels = frame.channels || 4;
+    const src = frame.data;
+    const { left, top, width, height } = cropRect(frame.width, frame.height, roi || {});
+    const stride = frame.width * channels;
+
+    if (!maxHeight || height <= maxHeight) {
+        const out = new Uint8Array(width * height * 3);
+        for (let y = 0, o = 0; y < height; y++) {
+            let p = (top + y) * stride + left * channels;
+            for (let x = 0; x < width; x++, p += channels) {
+                out[o++] = src[p];
+                out[o++] = src[p + 1];
+                out[o++] = src[p + 2];
+            }
+        }
+        return { width, height, data: out };
     }
-    const { data, info } = await image
-        .toColourspace('srgb')
-        .removeAlpha()
-        .raw()
-        .toBuffer({ resolveWithObject: true });
-    return { width: info.width, height: info.height, data };
+
+    const outHeight = maxHeight;
+    const outWidth = Math.max(1, Math.round(width * outHeight / height));
+    const out = new Uint8Array(outWidth * outHeight * 3);
+    // Horizontal then vertical weights of a box filter, pixel edges included.
+    const xSpans = spans(width, outWidth);
+    const ySpans = spans(height, outHeight);
+    const row = new Float32Array(outWidth * 3);
+    for (let oy = 0; oy < outHeight; oy++) {
+        row.fill(0);
+        const { from, weights } = ySpans[oy];
+        for (let k = 0; k < weights.length; k++) {
+            const base = (top + from + k) * stride + left * channels;
+            const wy = weights[k];
+            for (let ox = 0, o = 0; ox < outWidth; ox++, o += 3) {
+                const span = xSpans[ox];
+                let p = base + span.from * channels;
+                let r = 0, g = 0, b = 0;
+                for (let i = 0; i < span.weights.length; i++, p += channels) {
+                    const wx = span.weights[i];
+                    r += src[p] * wx;
+                    g += src[p + 1] * wx;
+                    b += src[p + 2] * wx;
+                }
+                row[o] += r * wy;
+                row[o + 1] += g * wy;
+                row[o + 2] += b * wy;
+            }
+        }
+        const base = oy * outWidth * 3;
+        for (let i = 0; i < row.length; i++) out[base + i] = row[i] + 0.5;
+    }
+    return { width: outWidth, height: outHeight, data: out };
 }
 
-module.exports = { isRawFrame, toSharp, frameSize, cropRect, framePixels };
+/** Source range and normalised weights covered by each output pixel of a box filter. */
+function spans(size, outSize) {
+    const ratio = size / outSize;
+    return Array.from({ length: outSize }, (_, i) => {
+        const start = i * ratio;
+        const end = Math.min(size, start + ratio);
+        const from = Math.floor(start);
+        const to = Math.min(size, Math.ceil(end - 1e-6));
+        const weights = [];
+        for (let s = from; s < to; s++) weights.push((Math.min(s + 1, end) - Math.max(s, start)) / (end - start));
+        return { from, weights };
+    });
+}
+
+/**
+ * Whether a capture carries no picture: every sampled pixel (nearly) the same.
+ * Exclusive fullscreen games can hand a window grab a solid black image.
+ * @returns {boolean}
+ */
+function isBlankFrame(frame) {
+    const channels = frame.channels || 4;
+    const { data, width, height } = frame;
+    const stepX = Math.max(1, Math.floor(width / 160));
+    const stepY = Math.max(1, Math.floor(height / 90));
+    let min = 255, max = 0;
+    for (let y = 0; y < height; y += stepY) {
+        for (let x = 0; x < width; x += stepX) {
+            const p = (y * width + x) * channels;
+            const luma = (data[p] + 2 * data[p + 1] + data[p + 2]) >> 2;
+            if (luma < min) min = luma;
+            if (luma > max) max = luma;
+            if (max - min > 6) return false;
+        }
+    }
+    return true;
+}
+
+module.exports = { cropRect, framePixels, isBlankFrame };

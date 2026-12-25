@@ -16,6 +16,7 @@ const defaultConfig = {
     disableFaqPopup: false,
     rotation: 0,
     monitor: 0,
+    monitorId: null, // display.id behind `monitor`, written by main-window.js
     overlayX: null,
     overlayY: null,
     glideX: null,

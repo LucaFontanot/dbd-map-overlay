@@ -1,3 +1,30 @@
+## 1.8.0
+**Map detection**
+- Rewritten to be lighter and more reliable. It now looks for the map title itself instead of waiting for the loading bar, so it works at any HUD scale and when the loading screen is missed.
+- Reading the map name uses about 9 times less CPU.
+- Map names in Russian, Chinese, Japanese, Korean and Thai are now recognized even when a letter is misread.
+- Works on Linux compositors without a classic window manager (niri and similar).
+- Windows: if the game window cannot be captured, the app reads the screen instead while the game is focused.
+- A browser tab or stream named "Dead by Daylight" is no longer mistaken for the game.
+- Settings → Detection shows whether the game was found and the last text read.
+- The models for Latin and Cyrillic languages are included, no download needed.
+
+**Overlay and hotkeys**
+- Linux: the overlay can be dragged again.
+- The overlay stays on the chosen monitor when monitors are reordered, and comes back on screen if its monitor is unplugged.
+- A hotkey the system refuses is no longer saved. Arrow keys, Space, Plus and the numeric keypad now work.
+- Opening the app a second time brings its window to the front.
+
+**Lobby**
+- Rotation changes are shown right away, and a pick is no longer overwritten by an older update.
+- Hiding the map only hides it for you.
+- Leaving a lobby always works, even if the server does not answer.
+
+**Other**
+- The app opens without waiting for the thumbnails.
+- Replacing a custom map asks for confirmation.
+- Smaller Windows package. The OCR library no longer sends usage data to Microsoft on Linux.
+
 ## 1.7.2
 - Replaced tesseract.js with PaddleOCR. The endgame "CONTINUE" button and the custom-lobby roster are now read by a much more accurate engine, per-frame OCR is roughly 3x faster, and the blur/threshold image preprocessing is gone.
 - UI Restyle

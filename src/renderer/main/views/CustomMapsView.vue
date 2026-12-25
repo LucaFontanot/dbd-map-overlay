@@ -6,7 +6,7 @@
 
       <v-card class="pa-2 mb-6">
         <v-card-text>
-          <form class="d-flex flex-wrap ga-3 align-start" @submit.prevent="add">
+          <form class="d-flex flex-wrap ga-3 align-start" @submit.prevent="add()">
             <v-text-field v-model="name" placeholder="Map name" prepend-inner-icon="mdi-format-title"
                           hide-details class="field"/>
             <v-file-input v-model="file" accept="image/*" placeholder="Choose an image" prepend-icon=""
@@ -21,7 +21,7 @@
       <div v-if="items.length" class="grid">
         <v-card v-for="item in items" :key="item.path" class="custom-card">
           <div class="thumb">
-            <v-img :src="catalog.thumbUrl(item.path, 'custom')" aspect-ratio="1.333"/>
+            <v-img :src="catalog.thumbUrl(item.path)" aspect-ratio="1.333"/>
           </div>
           <div class="d-flex align-center pa-3 ga-2">
             <span class="text-truncate font-weight-medium" :title="item.name">{{ item.name }}</span>
@@ -48,6 +48,18 @@
         </v-card-actions>
       </v-card>
     </v-dialog>
+
+    <v-dialog v-model="replace.show" max-width="400">
+      <v-card>
+        <v-card-title class="pt-4">Replace “{{ replace.name }}”?</v-card-title>
+        <v-card-text class="opacity-80">A custom map with this name already exists. Its image will be overwritten.</v-card-text>
+        <v-card-actions>
+          <v-spacer/>
+          <v-btn variant="text" @click="replace.show = false">Cancel</v-btn>
+          <v-btn color="error" variant="flat" @click="doReplace">Replace</v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
   </div>
 </template>
 
@@ -56,26 +68,38 @@ import {computed, reactive, ref} from 'vue';
 import {dbd} from '../services/bridge';
 import {debugLog} from '../services/logger';
 import {catalog} from '../services/catalog';
-import {notify} from '../services/ui';
+import {ui, notify} from '../services/ui';
 
 const name = ref('');
 const file = ref(null);
 const saving = ref(false);
 const confirm = reactive({show: false, item: null});
+const replace = reactive({show: false, name: ''});
 
 const items = computed(() => catalog.state.customMaps.map(path => ({
   path,
   name: path.replace(/\\/g, '/').split('/').pop().replace(/\.[^/.]+$/, ''),
 })));
 
-async function add() {
+function existingMap(safeName) {
+  // Only Linux file names are case-sensitive
+  const fold = (s) => (ui.info.platform === 'linux' ? s : s.toLowerCase());
+  return items.value.find(item => /\.png$/i.test(item.path) && fold(item.name) === fold(safeName));
+}
+
+async function add(overwrite = false) {
   const picked = Array.isArray(file.value) ? file.value[0] : file.value;
   if (!picked || !name.value) return;
+  // Path separators and dots would make a different (or invalid) file name
+  const safeName = name.value.replace(/[/\\.]/g, ' ').trim();
+  const existing = existingMap(safeName);
+  if (existing && !overwrite) {
+    Object.assign(replace, {show: true, name: existing.name});
+    return;
+  }
   saving.value = true;
   try {
     const bytes = new Uint8Array(await picked.arrayBuffer());
-    // Path separators and dots would make a different (or invalid) file name
-    const safeName = name.value.replace(/[/\\.]/g, ' ').trim();
     await dbd.invoke('write-custom-data', `${safeName}.png`, bytes);
     await catalog.reload();
     name.value = '';
@@ -87,6 +111,11 @@ async function add() {
   } finally {
     saving.value = false;
   }
+}
+
+function doReplace() {
+  replace.show = false;
+  add(true);
 }
 
 function remove(item) {

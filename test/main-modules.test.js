@@ -60,6 +60,7 @@ test('renderer may only write whitelisted settings with valid values', () => {
     assert.ok(!('token' in RENDERER_WRITABLE));
     assert.ok(!('id' in RENDERER_WRITABLE));
     assert.ok(!('overlayX' in RENDERER_WRITABLE));
+    assert.ok(!('monitorId' in RENDERER_WRITABLE));
     assert.ok(RENDERER_WRITABLE.size('250'));
     assert.ok(RENDERER_WRITABLE.size(250));
     assert.ok(!RENDERER_WRITABLE.size(1e9));

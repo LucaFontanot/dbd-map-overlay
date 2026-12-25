@@ -8,4 +8,11 @@ contextBridge.exposeInMainWorld('overlay', {
     onMapHide(listener) {
         ipcRenderer.on('map-hide', () => listener());
     },
+    // Linux: main moves the window, see overlay-window.js. Elsewhere the page
+    // uses -webkit-app-region.
+    manualDrag: process.platform === 'linux',
+    /** @param {'start'|'move'|'end'} phase */
+    drag(phase) {
+        ipcRenderer.send('overlay-drag', phase);
+    },
 });

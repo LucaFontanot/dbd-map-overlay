@@ -20,6 +20,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { loadFrame } = require('./lib/load-frame');
 const { OcrService } = require('../src/core/ocr/ocr-service');
 const { defaultModelsDir } = require('../src/core/ocr/model-store');
 
@@ -67,12 +68,12 @@ function imagesIn(target) {
     console.log(`Models ready in ${Date.now() - prepared} ms\n`);
 
     for (const file of files) {
-        const buffer = fs.readFileSync(file);
+        const frame = await loadFrame(file);
         const times = [];
         let last = null;
         for (let run = 0; run < options.repeat; run++) {
             const started = Date.now();
-            last = await ocr.recognize(buffer, { language: options.language, roi: options.roi });
+            last = await ocr.recognize(frame, { language: options.language, roi: options.roi });
             times.push(Date.now() - started);
         }
         const items = last.items.map(i => `${i.text} (${i.confidence.toFixed(3)})`);

@@ -7,6 +7,9 @@
 const ROI_X_START_FRAC = 0.75;
 const ROI_Y_START_FRAC = 0.90;
 
+/** Crop height the OCR gets: text stays readable, 4K captures cost no more than 1080p. */
+const MAX_HEIGHT = 160;
+
 const ROI = {
     x: ROI_X_START_FRAC,
     y: ROI_Y_START_FRAC,
@@ -42,12 +45,12 @@ class EndgameDetector {
     }
 
     /**
-     * @param {Buffer} pngBuffer full-frame capture
+     * @param {object} frame raw full-frame capture
      * @returns {Promise<{seen: boolean, confident: boolean, text: string}>} text: what
      *          matched, with confidences (diagnostics for false positives)
      */
-    async detectEndgame(pngBuffer) {
-        const { items } = await this.ocr.recognize(pngBuffer, { roi: ROI });
+    async detectEndgame(frame) {
+        const { items } = await this.ocr.recognize(frame, { roi: ROI, maxHeight: MAX_HEIGHT });
         // Whole-token only: a substring test would also fire on e.g. "continued"
         // in stray in-game text that drifts into the ROI.
         const matches = items.filter(item => this.keywordTargets.has(stripNonLetters(item.text || '')));

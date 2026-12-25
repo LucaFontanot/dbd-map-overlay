@@ -21,12 +21,13 @@ const { OcrEngine } = require('./ocr-engine');
 
 const engine = new OcrEngine({
     modelsDir: workerData.modelsDir,
+    bundledDir: workerData.bundledDir,
     onDownloadProgress: (progress) => parentPort.postMessage({ type: 'progress', progress }),
 });
 
 const handlers = {
     prepare: (msg) => engine.prepare(msg.language),
-    recognize: (msg) => engine.recognize(msg.pixels, msg.language),
+    recognize: (msg) => engine.recognize(msg.pixels, msg.language, { detectSide: msg.detectSide }),
     dispose: () => engine.dispose(),
 };
 

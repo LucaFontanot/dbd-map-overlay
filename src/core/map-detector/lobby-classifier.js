@@ -8,6 +8,9 @@
 const ROI_X_START_FRAC = 0.85;
 const ROI_Y_END_FRAC = 0.45;
 
+/** Crop height the OCR gets: text stays readable, 4K captures cost no more than 1080p. */
+const MAX_HEIGHT = 640;
+
 const ROI = {
     x: ROI_X_START_FRAC,
     y: 0,
@@ -56,11 +59,11 @@ class LobbyClassifier {
     }
 
     /**
-     * @param {Buffer} pngBuffer full-frame capture of the lobby screen
+     * @param {object} frame raw full-frame capture of the lobby screen
      * @returns {Promise<boolean>}
      */
-    async isCustomLobby(pngBuffer) {
-        const { items } = await this.ocr.recognize(pngBuffer, { roi: ROI });
+    async isCustomLobby(frame) {
+        const { items } = await this.ocr.recognize(frame, { roi: ROI, maxHeight: MAX_HEIGHT });
         const rosterRows = items.filter(looksLikePlayerName);
         return rosterRows.length >= CUSTOM_LOBBY_MIN_LINES;
     }
