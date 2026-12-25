@@ -31,7 +31,7 @@ if (isWayland() && !process.argv.includes('--ozone-platform=x11')) {
     });
 } else {
 
-    const {app, BrowserWindow} = require('electron')
+    const {app, BrowserWindow, ipcMain} = require('electron')
     // First, so the Debug log export also has the startup lines of every module.
     const {installConsoleCapture, registerLogIpc} = require("./src/core/logs");
     installConsoleCapture()
@@ -73,11 +73,22 @@ if (isWayland() && !process.argv.includes('--ozone-platform=x11')) {
     const settings = new Settings();
     registerLogIpc(settings);
     const obsWindow = new ObsWindow();
-    obsWindow.server = new ObsServer();
-    obsWindow.server.start();
-    app.on('before-quit', () => obsWindow.server.stop());
+    const obsServer = new ObsServer();
+    obsWindow.server = obsServer;
+    const applyObsServer = () => obsServer.configure({
+        enabled: settings.get('obsServer') !== false,
+        port: settings.get('obsPort'),
+        host: settings.get('obsHost'),
+    });
+    applyObsServer();
+    settings.on('change', (key) => {
+        if (key === 'obsServer' || key === 'obsPort' || key === 'obsHost') applyObsServer();
+    });
+    ipcMain.handle('obs-server-status', () => obsServer.status());
+    app.on('before-quit', () => obsServer.stop());
     const overlayWindow = new OverlayWindow(settings);
     const mainWindow = new MainWindow(obsWindow, overlayWindow, settings);
+    obsServer.onStatus = (status) => mainWindow.send('obs-server-status', status);
     const hotkeys = new Hotkeys(mainWindow, settings);
     const userData = new UserData();
     const trayController = new TrayController(mainWindow);

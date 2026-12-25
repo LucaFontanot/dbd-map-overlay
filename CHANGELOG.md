@@ -15,6 +15,9 @@
 - A hotkey the system refuses is no longer saved. Arrow keys, Space, Plus and the numeric keypad now work.
 - Opening the app a second time brings its window to the front.
 
+**OBS**
+- New Browser Source link that shows the map in OBS with a transparent background, thanks to @PlzDntKilMeh. Copy it from Settings → OBS, where you can also change the port, allow other PCs on your network, or turn it off.
+
 **Lobby**
 - Rotation changes are shown right away, and a pick is no longer overwritten by an older update.
 - Hiding the map only hides it for you.

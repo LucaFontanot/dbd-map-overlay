@@ -3,6 +3,7 @@ const {EventEmitter} = require('events');
 const {app, ipcMain} = require("electron");
 const fs = require("fs");
 const path = require("path");
+const obsServer = require("./obs-server");
 
 const defaultConfig = {
     size: 250,
@@ -13,6 +14,10 @@ const defaultConfig = {
     hideOverlay: false,
     token: "",
     minimizeToTray: false,
+    // Local HTTP server for the OBS Browser Source (obs-server.js)
+    obsServer: true,
+    obsPort: obsServer.DEFAULT_PORT,
+    obsHost: obsServer.DEFAULT_HOST,
     disableFaqPopup: false,
     rotation: 0,
     monitor: 0,
@@ -52,6 +57,9 @@ const RENDERER_WRITABLE = {
     draggable: isBool,
     hideOverlay: isBool,
     minimizeToTray: isBool,
+    obsServer: isBool,
+    obsPort: obsServer.isValidPort,
+    obsHost: obsServer.isValidHost,
     disableFaqPopup: isBool,
     rotation: (v) => isFiniteNumber(v) && v >= 0 && v < 360,
     monitor: (v) => Number.isInteger(v) && v >= 0,

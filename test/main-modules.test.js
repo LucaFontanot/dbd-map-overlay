@@ -72,4 +72,8 @@ test('renderer may only write whitelisted settings with valid values', () => {
     assert.ok(RENDERER_WRITABLE.glideX(null));
     assert.ok(!RENDERER_WRITABLE.glideX(101));
     assert.ok(!RENDERER_WRITABLE.draggable('true'));
+    assert.ok(RENDERER_WRITABLE.obsPort(4747));
+    for (const bad of [80, 65536, 4747.5, '4747']) assert.ok(!RENDERER_WRITABLE.obsPort(bad), String(bad));
+    assert.ok(RENDERER_WRITABLE.obsHost('0.0.0.0'));
+    for (const bad of ['localhost', '1.2.3', '::1', null]) assert.ok(!RENDERER_WRITABLE.obsHost(bad), String(bad));
 });
