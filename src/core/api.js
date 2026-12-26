@@ -3,8 +3,8 @@
 const {ipcMain} = require('electron');
 const axios = require('axios');
 const crypto = require('crypto');
+const {DEFAULT_LOBBY_SERVER} = require('../shared/lobby-server');
 
-const BASEURL = 'https://dbdmap.lucaservers.com';
 const REQUEST_TIMEOUT_MS = 15000;
 // Custom lobby maps travel as base64 PNG; refuse anything absurd
 const MAX_MAP_PAYLOAD = 20 * 1024 * 1024;
@@ -60,11 +60,20 @@ function redact(obj) {
 const isId = (v) => (typeof v === 'number' && Number.isFinite(v)) || (typeof v === 'string' && v.length > 0 && v.length <= 100);
 
 class API {
-    constructor(settings, baseUrl = BASEURL) {
+    constructor(settings) {
         this.settings = settings;
-        this.baseUrl = baseUrl;
         this.registering = null;
+        // A token belongs to the server that issued it: never send it to another one
+        settings.on('change', (key) => {
+            if (key !== 'lobbyServer') return;
+            this.registering = null;
+            settings.set('token', '');
+        });
         this.registerIpc();
+    }
+
+    get baseUrl() {
+        return this.settings.get('lobbyServer') || DEFAULT_LOBBY_SERVER;
     }
 
     get token() {
@@ -75,16 +84,19 @@ class API {
     ensureRegistered() {
         if (this.token) return Promise.resolve(true);
         if (!this.registering) {
-            this.registering = this.register().finally(() => {
-                this.registering = null;
+            const attempt = this.register().finally(() => {
+                if (this.registering === attempt) this.registering = null;
             });
+            this.registering = attempt;
         }
         return this.registering;
     }
 
     async register() {
+        const server = this.baseUrl;
         try {
-            const res = await axios.get(this.baseUrl + '/api/register', {responseType: 'json', timeout: REQUEST_TIMEOUT_MS});
+            const res = await axios.get(server + '/api/register', {responseType: 'json', timeout: REQUEST_TIMEOUT_MS});
+            if (server !== this.baseUrl) return false; // server changed meanwhile
             if (!res.data || typeof res.data.token !== 'string') return false;
             this.settings.set('token', res.data.token);
             if (res.data.id) this.settings.set('id', res.data.id);
@@ -95,12 +107,12 @@ class API {
         }
     }
 
-    async verificationHeader(fields, data) {
+    async verificationHeader(server, fields, data) {
         const digest = sha256(data.join(','));
         let header = `target="${fields.join(',')}" digest="SHA256${digest}" `;
         let payload;
         try {
-            const res = await axios.get(this.baseUrl + '/api/challange?data=' + encodeURIComponent(digest), {timeout: REQUEST_TIMEOUT_MS});
+            const res = await axios.get(server + '/api/challange?data=' + encodeURIComponent(digest), {timeout: REQUEST_TIMEOUT_MS});
             payload = res.data;
         } catch (e) {
             console.warn('api: challenge failed:', e.message);
@@ -115,12 +127,14 @@ class API {
     }
 
     async post(endpoint, fields, {challenge = false} = {}) {
+        const server = this.baseUrl;
         await this.ensureRegistered();
+        if (server !== this.baseUrl) return null; // the token is for another server now
         const body = {user: this.token, ...fields};
         const headers = {'content-type': 'application/json'};
-        if (challenge) headers['l-content-sec'] = await this.verificationHeader(['(body)'], [body]);
+        if (challenge) headers['l-content-sec'] = await this.verificationHeader(server, ['(body)'], [body]);
         try {
-            const res = await axios.post(this.baseUrl + '/api/' + endpoint, body, {headers, timeout: REQUEST_TIMEOUT_MS});
+            const res = await axios.post(server + '/api/' + endpoint, body, {headers, timeout: REQUEST_TIMEOUT_MS});
             return res.data;
         } catch (e) {
             console.warn(`api: ${endpoint} failed:`, e.message, redact(fields));
@@ -163,4 +177,3 @@ class API {
 module.exports = API;
 module.exports.computeNonce = computeNonce;
 module.exports.redact = redact;
-module.exports.BASEURL = BASEURL;
