@@ -4,6 +4,7 @@ const {app, ipcMain} = require("electron");
 const fs = require("fs");
 const path = require("path");
 const obsServer = require("./obs-server");
+const {normalizeLobbyServer} = require("../shared/lobby-server");
 
 const defaultConfig = {
     size: 250,
@@ -13,6 +14,7 @@ const defaultConfig = {
     draggable: false,
     hideOverlay: false,
     token: "",
+    lobbyServer: '', // '' = the default server (src/shared/lobby-server.js)
     minimizeToTray: false,
     // Local HTTP server for the OBS Browser Source (obs-server.js)
     obsServer: true,
@@ -57,6 +59,8 @@ const RENDERER_WRITABLE = {
     draggable: isBool,
     hideOverlay: isBool,
     minimizeToTray: isBool,
+    // Stored normalized, so what is saved is what requests are built from
+    lobbyServer: (v) => typeof v === 'string' && normalizeLobbyServer(v) === v,
     obsServer: isBool,
     obsPort: obsServer.isValidPort,
     obsHost: obsServer.isValidHost,

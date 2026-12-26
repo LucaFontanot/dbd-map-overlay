@@ -76,4 +76,8 @@ test('renderer may only write whitelisted settings with valid values', () => {
     for (const bad of [80, 65536, 4747.5, '4747']) assert.ok(!RENDERER_WRITABLE.obsPort(bad), String(bad));
     assert.ok(RENDERER_WRITABLE.obsHost('0.0.0.0'));
     for (const bad of ['localhost', '1.2.3', '::1', null]) assert.ok(!RENDERER_WRITABLE.obsHost(bad), String(bad));
+    for (const ok of ['', 'https://lobby.example.com']) assert.ok(RENDERER_WRITABLE.lobbyServer(ok), ok);
+    for (const bad of ['http://lobby.example.com', 'https://lobby.example.com/', 'x', null]) {
+        assert.ok(!RENDERER_WRITABLE.lobbyServer(bad), String(bad));
+    }
 });

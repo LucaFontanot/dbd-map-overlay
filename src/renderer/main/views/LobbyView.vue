@@ -14,7 +14,8 @@
             <v-text-field v-model="code" :type="showCode ? 'text' : 'password'" placeholder="Lobby code"
                           inputmode="numeric" hide-details :append-inner-icon="showCode ? 'mdi-eye-off' : 'mdi-eye'"
                           @click:append-inner="showCode = !showCode"/>
-            <v-btn type="submit" color="primary" size="large" :loading="lobby.state.busy" :disabled="!code">Join</v-btn>
+            <v-btn type="submit" color="primary" size="large" :loading="lobby.state.busy"
+                   :disabled="!code || !!serverError">Join</v-btn>
           </form>
         </v-card-text>
         <v-divider class="mx-4"/>
@@ -22,9 +23,21 @@
           <v-card-title>Create a lobby</v-card-title>
           <v-card-subtitle>Get a code to share with your team</v-card-subtitle>
           <template #append>
-            <v-btn color="secondary" variant="tonal" :loading="lobby.state.busy" @click="create">Create lobby</v-btn>
+            <v-btn color="secondary" variant="tonal" :loading="lobby.state.busy" :disabled="!!serverError"
+                   @click="create">Create lobby</v-btn>
           </template>
         </v-card-item>
+        <v-divider class="mx-4"/>
+        <v-card-item prepend-icon="mdi-server-network">
+          <v-card-title>Lobby server</v-card-title>
+          <v-card-subtitle>Everyone in a lobby must use the same server</v-card-subtitle>
+        </v-card-item>
+        <v-card-text>
+          <v-text-field v-model="server" :placeholder="DEFAULT_LOBBY_SERVER" persistent-placeholder clearable
+                        aria-label="Lobby server" :disabled="lobby.state.busy" :error-messages="serverError"
+                        hint="Leave empty for the default server" persistent-hint
+                        @blur="saveServer" @keydown.enter="saveServer" @click:clear="clearServer"/>
+        </v-card-text>
       </v-card>
 
       <v-card v-else class="pa-2">
@@ -66,13 +79,39 @@
 
 <script setup>
 import {computed, ref} from 'vue';
+import lobbyServer from '@shared/lobby-server.js';
 import {lobby} from '../services/lobby';
 import {hotkeys, acceleratorToDisplay} from '../services/hotkeys';
+import {settings} from '../services/settings';
 import {notify} from '../services/ui';
+
+const {DEFAULT_LOBBY_SERVER, normalizeLobbyServer} = lobbyServer;
 
 const code = ref('');
 const showCode = ref(false);
 const lobbyHotkey = computed(() => acceleratorToDisplay(hotkeys.systemAccelerator('check-lobby')));
+
+const server = ref(settings.get('lobbyServer') ?? '');
+const serverError = computed(() => normalizeLobbyServer(server.value ?? '') === null
+  ? 'Use an https:// address (http:// only on your own network)' : '');
+
+async function saveServer() {
+  const value = normalizeLobbyServer(server.value ?? '');
+  if (value === null) return;
+  server.value = value;
+  if (value === (settings.get('lobbyServer') ?? '')) return;
+  try {
+    await settings.set('lobbyServer', value);
+    notify('Lobby server saved', 'success', 2000);
+  } catch (e) {
+    notify('Could not save the setting', 'error');
+  }
+}
+
+function clearServer() {
+  server.value = '';
+  return saveServer();
+}
 
 async function join() {
   const value = parseInt(code.value, 10);
